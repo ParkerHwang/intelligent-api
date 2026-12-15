@@ -5,6 +5,12 @@ Run on 2026-12-15 (UTC) in a Linux cloud container: Go 1.27.5, PostgreSQL 16
 **No ChatGPT sign-in exists in this container, and it cannot reach
 api.openai.com**, so no real model call was made here.
 
+One real signed-in proposal **has** been made, on the owner's Mac mini, by
+Krispy (see the last rows of the table). That run is reported, not repeated
+here. The full server path with a real model (Go + PostgreSQL + Codex) has
+**not** been run yet; `scripts/smoke.sh` ([docs/smoke.md](smoke.md)) is the
+procedure for it.
+
 ## What was checked, and against what
 
 | Check | Against | Result |
@@ -26,7 +32,9 @@ api.openai.com**, so no real model call was made here.
 | Control run, same setup without lockdown: canary MCP server starts, check flags it, request offers `mcp__canary` and `exec_command` | **real** Codex 0.177.4 | pass (so the test can tell the difference) |
 | `initialize`, `account/read`, `Plan` against the real app-server, signed out | **real** Codex 0.177.4, fresh `CODEX_HOME` | pass |
 | Server with `-planner codex` and real app-server, signed out: fixed 503, nothing proposed | **real** Codex 0.177.4 | pass |
-| A real signed-in proposal | needs the owner's sign-in | **not verified here** |
+| `RealAppServerLockdown`, `RealAppServerSignedOut`, `RealAppServerLive` at `e15e5f0` | **real** ChatGPT-bundled Codex 0.178.0-alpha.5 on the owner's Mac mini, owner's existing ChatGPT sign-in. Run and reported by Krispy, not rerun here | pass, all three |
+| One real signed-in proposal (`RealAppServerLive`) | same Mac mini run: synthetic `notes` request | pass: `action=define`, `resource=notes`, 2 fields. No auth file copied, no new login needed |
+| Full path with a real model: server + PostgreSQL + signed-in Codex (propose, apply, row, extend, restore) | `scripts/smoke.sh` on the Mac mini | **not run yet** |
 
 ## How the lockdown works
 
@@ -74,6 +82,7 @@ api.openai.com**, so no real model call was made here.
   planner stop (`lockdown_unavailable` / `user_tool_still_enabled`) rather
   than run. `RealAppServerLockdown` checks it against that build with a
   throwaway `CODEX_HOME`; it never touches the owner's own Codex settings.
+  Krispy reports it passes on 0.178.0-alpha.5 at `e15e5f0`.
 
 ## Server run with the real app-server, signed out
 

@@ -38,7 +38,7 @@ against its own rules, reuses what already exists, and owns the database.
 | Contract rules, reuse detection, DDL, snapshots, restore | **Real** Go + PostgreSQL 16, covered by tests |
 | HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback only (`/api` has no auth), admin token for `/v1` |
 | Turning a request into a contract (default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
-| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). A real signed-in model call is **not verified yet** (see below) |
+| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). On the owner's Mac mini (Codex 0.178.0-alpha.5, own sign-in) the lockdown and signed-out checks pass and **one real proposal succeeded** (reported by Krispy). The **full server path with a real model is not verified yet**: run `scripts/smoke.sh` |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
 | Public exposure, tunnels, deploy | **Not built**, on purpose |
 
@@ -94,8 +94,24 @@ IAPI_CODEX_BIN="$(command -v codex)" IAPI_CODEX_LIVE=1 go test -count=1 ./intern
 ```
 
 If `codex` is not on PATH, point `IAPI_CODEX_BIN` at the Codex binary you
-already use. The full server run (`-planner codex`) also needs PostgreSQL,
-which the Mac mini does not have yet.
+already use. Krispy ran all three steps on the Mac mini at `e15e5f0`
+(Codex 0.178.0-alpha.5): all pass, and step 3 returned `define` `notes` with
+2 fields, with no auth file copied and no new login.
+
+### Smoke test of the whole path (fresh install, owner only)
+
+`scripts/smoke.sh` starts a throwaway PostgreSQL and the server in one temp
+directory, then runs: real model proposal, separate apply, add a row, a
+second request that extends the same API, apply, restore to v1 with the
+409 confirm step, and checks the v1 data is byte-identical. It stops both
+and deletes the directory at the end. Two model calls on your plan.
+Prerequisites (OS, ports, downloads) and what it does not do are in
+[docs/smoke.md](docs/smoke.md).
+
+```sh
+scripts/smoke.sh                            # planner: your signed-in codex app-server
+IAPI_SMOKE_PLANNER=mock scripts/smoke.sh    # same steps without a model
+```
 
 ## Run it
 

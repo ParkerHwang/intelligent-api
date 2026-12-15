@@ -11,7 +11,7 @@ AUTH="Authorization: Bearer $TOKEN"
 step() { printf '\n## %s\n' "$*"; }
 run() { # method path [json] [admin]
   local m=$1 p=$2 d=${3:-} a=${4:-}
-  printf '$ curl -X %s %s%s %s\n' "$m" "$URL" "$p" "${d:+-d '$d'}"
+  printf '$ curl -X %s %s%s%s\n' "$m" "$URL" "$p" "${d:+ -d '$d'}"
   local args=(-sS -X "$m" "$URL$p" -H 'Content-Type: application/json' -w '\n[HTTP %{http_code}]\n')
   [ -n "$a" ] && args+=(-H "$AUTH")
   [ -n "$d" ] && args+=(-d "$d")

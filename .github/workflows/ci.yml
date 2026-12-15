@@ -64,3 +64,10 @@ jobs:
           for t in TestRealAppServerLockdown TestRealAppServerSignedOut; do
             grep -q -- "--- PASS: $t " test.log || { echo "$t did not pass"; exit 1; }
           done
+      - name: Smoke test of the whole path (mock planner, throwaway PostgreSQL from the runner's own binaries)
+        run: |
+          IAPI_SMOKE_PLANNER=mock scripts/smoke.sh 2>&1 | tee smoke.log
+          grep -q '^## SMOKE PASS' smoke.log
+      - name: No trailing whitespace in docs and scripts
+        run: |
+          if grep -rnE '[[:space:]]+$' README.md docs scripts; then exit 1; fi
