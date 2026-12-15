@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -19,7 +20,10 @@ func newTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	url := os.Getenv("IAPI_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("IAPI_TEST_DATABASE_URL not set")
+		if os.Getenv("IAPI_REQUIRE_DB") == "1" {
+			t.Fatal("IAPI_REQUIRE_DB=1 but IAPI_TEST_DATABASE_URL is not set: DB tests must run, not skip")
+		}
+		t.Skip("IAPI_TEST_DATABASE_URL not set (set IAPI_REQUIRE_DB=1 to make this a failure)")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, url)
@@ -168,11 +172,17 @@ func TestFirstDemoScenario(t *testing.T) {
 	}
 
 	// 5. Restore to v1 refuses silent data loss, then restores with consent.
-	if _, err := e.Restore(ctx, "notes", 1, false); !errors.Is(err, ErrNeedsDataLoss) {
-		t.Fatalf("restore without consent: %v", err)
+	_, err = e.Restore(ctx, "notes", 1, "")
+	var nc *NeedsConfirmError
+	if !errors.As(err, &nc) || nc.Check.RowsLost != 2 || nc.Check.RowsWithDroppedValues != 5 ||
+		len(nc.Check.DroppedColumns) != 1 || nc.Check.DroppedColumns[0] != "priority" || nc.Check.ConfirmToken == "" {
+		t.Fatalf("restore without consent: %v %+v", err, nc)
 	}
-	r, err := e.Restore(ctx, "notes", 1, true)
-	if err != nil || r.RowsRestored != 3 || r.RowsDropped != 2 {
+	if _, err := e.Restore(ctx, "notes", 1, "wrong-token"); !errors.As(err, &nc) {
+		t.Fatalf("wrong token accepted: %v", err)
+	}
+	r, err := e.Restore(ctx, "notes", 1, nc.Check.ConfirmToken)
+	if err != nil || r.RowsRestored != 3 || r.RowsLost != 2 {
 		t.Fatalf("restore: %+v %v", r, err)
 	}
 	if columnExists(t, e, "priority") || version(t, e) != 1 {
@@ -183,8 +193,8 @@ func TestFirstDemoScenario(t *testing.T) {
 	}
 
 	// 6. The restore saved what it replaced, so it can be undone.
-	r2, err := e.Restore(ctx, "notes", 2, false)
-	if err != nil || r2.RowsRestored != 5 || r2.RowsDropped != 0 {
+	r2, err := e.Restore(ctx, "notes", 2, "")
+	if err != nil || r2.RowsRestored != 5 || r2.RowsLost != 0 || r2.RowsWithDroppedValues != 0 {
 		t.Fatalf("undo restore: %+v %v", r2, err)
 	}
 	if f, n, _ := e.Fingerprint(ctx, "notes", 2); f != before || n != nBefore {
@@ -210,5 +220,119 @@ func TestStaleProposalIsRefused(t *testing.T) {
 	}
 	if _, err := e.Apply(ctx, b.ID); !errors.Is(err, ErrStale) {
 		t.Fatalf("second proposal from same version: %v", err)
+	}
+}
+
+func setupNotesV2(t *testing.T, e *Engine) {
+	t.Helper()
+	ctx := context.Background()
+	for _, req := range []string{"create notes with title!", "add priority:int to notes"} {
+		p := mustPropose(t, e, req)
+		if _, err := e.Apply(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Krispy review (1): a change that lives only in a column the target version
+// does not have must still count as data the restore would lose.
+func TestRestoreCountsValuesInDroppedColumns(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	p := mustPropose(t, e, "create notes with title!")
+	if _, err := e.Apply(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	insert(t, e, `{"title":"a"}`)
+	p = mustPropose(t, e, "add priority:int to notes") // nullable, no default
+	if _, err := e.Apply(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing in v2 yet differs from the v1 snapshot: restore needs no consent.
+	_, err := e.Restore(ctx, "notes", 1, "")
+	if err != nil {
+		t.Fatalf("restore with nothing to lose: %v", err)
+	}
+	if _, err := e.Restore(ctx, "notes", 2, ""); err != nil { // undo
+		t.Fatal(err)
+	}
+	// Now set a value that exists only in the v2-only column.
+	if _, err := e.DB.Exec(ctx, `UPDATE app.notes SET priority = 5 WHERE title = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.Restore(ctx, "notes", 1, "")
+	var nc *NeedsConfirmError
+	if !errors.As(err, &nc) || nc.Check.RowsLost != 0 || nc.Check.RowsWithDroppedValues != 1 {
+		t.Fatalf("v2-only change missed: %v %+v", err, nc)
+	}
+}
+
+// Krispy review (1): a write between the check and the confirmation
+// invalidates the token, so the caller has to look again.
+func TestConfirmTokenGoesStaleAfterWrite(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	setupNotesV2(t, e)
+	insert(t, e, `{"title":"after snapshot"}`)
+	_, err := e.Restore(ctx, "notes", 1, "")
+	var first *NeedsConfirmError
+	if !errors.As(err, &first) {
+		t.Fatalf("expected check: %v", err)
+	}
+	insert(t, e, `{"title":"written after the check"}`)
+	_, err = e.Restore(ctx, "notes", 1, first.Check.ConfirmToken)
+	var second *NeedsConfirmError
+	if !errors.As(err, &second) || second.Check.ConfirmToken == first.Check.ConfirmToken || second.Check.RowsLost != 2 {
+		t.Fatalf("stale token accepted or not refreshed: %v %+v", err, second)
+	}
+	if version(t, e) != 2 {
+		t.Fatal("restore ran on a stale token")
+	}
+}
+
+// Krispy review (1): data writes wait while a schema change holds the lock,
+// and read the contract only after it is released.
+func TestWritesWaitForSchemaChangeLock(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	setupNotesV2(t, e)
+
+	tx, err := e.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lockResource(ctx, tx, "notes", true); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Insert(ctx, "notes", map[string]any{"title": "waits", "priority": float64(1)})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("insert did not wait for the exclusive lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// While holding the lock, move notes back to v1 the way Restore does
+	// (contract pointer only, enough to prove the insert re-reads it).
+	if _, err := tx.Exec(ctx, `ALTER TABLE app.notes DROP COLUMN priority`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE iapi.current SET version = 1 WHERE resource = 'notes'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		// The insert saw v1 (no priority) only because it read the contract
+		// after the lock; it must reject the v2 field rather than fail in SQL.
+		if !errors.Is(err, ErrBadInput) || !strings.Contains(err.Error(), "not in notes v1") {
+			t.Fatalf("insert after lock: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("insert never resumed")
 	}
 }

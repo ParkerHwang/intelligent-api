@@ -4,8 +4,8 @@ A personal backend server you run on your own computer (Mac mini or a VM).
 Your local Codex asks it for backend APIs; the server checks every request
 against its own rules, reuses what already exists, and owns the database.
 
-> **Status: first local demo.** One person, one project, loopback or private
-> network only. The server-side AI is a **mock** (see below). Not for real data.
+> **Status: first local demo.** One person, one project, loopback only
+> (127.0.0.1 / ::1). The server-side AI is a **mock** (see below). Not for real data.
 
 ## What the first demo shows
 
@@ -22,15 +22,21 @@ against its own rules, reuses what already exists, and owns the database.
    - Breaking changes (type change, removal, new required field without a
      default) are blocked by the Go server, whatever the planner says.
    - `restore` puts a resource back to an earlier version from its snapshot.
-     It refuses if rows written since would be lost, unless you confirm, and
-     it snapshots the current state first, so the restore can be undone.
+     The first call only reports what would be lost (rows written since the
+     snapshot, and values living only in columns the old version lacks) and
+     returns a `confirm_token`. The token is tied to that exact state: any
+     write in between makes it stale. Restore snapshots the current state
+     first, so it can be undone.
+   - Apply/Restore take an exclusive per-resource lock; data reads and writes
+     take the shared one and read the contract under it, so nothing slips in
+     between the check, the snapshot and the DROP.
 
 ## What is real and what is mocked
 
 | Part | In this demo |
 |---|---|
 | Contract rules, reuse detection, DDL, snapshots, restore | **Real** Go + PostgreSQL 16, covered by tests |
-| HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback/private only, admin token for `/v1` |
+| HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback only (`/api` has no auth), admin token for `/v1` |
 | Turning a request into a contract | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
 | Codex app-server via Sign in with ChatGPT | **Not wired**: `-planner codex` always refuses (`ErrNotSignedIn`) |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
@@ -48,8 +54,8 @@ done by the owner on their own machine; this repo never reads or copies tokens.
 Needs Go 1.25+ and PostgreSQL 16 binaries (`initdb`, `pg_ctl`, `psql`).
 
 ```sh
-./scripts/local-postgres.sh                       # throwaway DB in ./.iapi-pg on 127.0.0.1:55432
-export IAPI_DATABASE_URL=postgres://iapi@127.0.0.1:55432/iapi_demo
+eval "$(./scripts/local-postgres.sh | grep ^export)"  # throwaway DB in ./.iapi-pg, synthetic data only
+# sets PGPASSFILE (0600) and IAPI_DATABASE_URL / IAPI_TEST_DATABASE_URL as role iapi_app
 go run ./cmd/intelligent-api                      # listens on 127.0.0.1:8787, writes ~/.intelligent-api/admin-token (0600)
 ./scripts/demo.sh                                 # in another shell: full HTTP walkthrough
 ```
@@ -57,7 +63,7 @@ go run ./cmd/intelligent-api                      # listens on 127.0.0.1:8787, w
 Tests (the DB test wipes only a database whose name ends in `_test`):
 
 ```sh
-IAPI_TEST_DATABASE_URL=postgres://iapi@127.0.0.1:55432/iapi_test go test -count=1 -v ./...
+IAPI_REQUIRE_DB=1 go test -count=1 -v ./...   # IAPI_REQUIRE_DB=1: DB tests fail instead of skip
 ```
 
 ## Layout
@@ -66,5 +72,5 @@ IAPI_TEST_DATABASE_URL=postgres://iapi@127.0.0.1:55432/iapi_test go test -count=
 - `internal/planner` — planner seam: `MockPlanner` (mock) and `CodexPlanner` (not wired)
 - `internal/engine` — proposals, transactional apply, snapshots, restore, data plane
 - `internal/api` — HTTP handlers
-- `cmd/intelligent-api` — server binary (refuses non-private listen addresses)
+- `cmd/intelligent-api` — server binary (loopback listen only; refuses a superuser/createdb/createrole/bypassrls DB role)
 - `docs/first-demo.md` — evidence from the run this PR was built on

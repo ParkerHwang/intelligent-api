@@ -18,6 +18,7 @@ run() { # method path [json] [admin]
   OUT=$(curl "${args[@]}"); echo "$OUT"
 }
 pid() { echo "$OUT" | sed -n 's/^  "id": \([0-9]*\),*$/\1/p' | head -1; }
+ctok() { echo "$OUT" | sed -n 's/^ *"confirm_token": "\([0-9a-f]*\)",*$/\1/p' | head -1; }
 
 step "0. Health (which planner is active)"
 run GET /healthz
@@ -45,9 +46,15 @@ run GET /v1/contracts '' admin
 step "3. A breaking change is blocked by policy"
 run POST /v1/requests '{"request":"add title:int to notes"}' admin
 
-step "4. Restore to v1: refused without consent, then done with consent"
+step "4. Restore to v1: first call only reports what would be lost (409 + confirm_token)"
 run POST /v1/resources/notes/restore '{"to_version":1}' admin
-run POST /v1/resources/notes/restore '{"to_version":1,"confirm_data_loss":true}' admin
+T1=$(ctok)
+step "4b. A write after the check makes that token stale (409 again, new token)"
+run POST /api/notes '{"title":"late write","priority":9}'
+run POST /v1/resources/notes/restore "{\"to_version\":1,\"confirm_token\":\"$T1\"}" admin
+T2=$(ctok)
+step "4c. Confirm with the fresh token"
+run POST /v1/resources/notes/restore "{\"to_version\":1,\"confirm_token\":\"$T2\"}" admin
 run GET /api/notes
 run GET "/v1/resources/notes/fingerprint?version=1" '' admin
 

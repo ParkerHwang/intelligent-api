@@ -1,8 +1,8 @@
 // Command intelligent-api runs the local-first demo server.
 //
-// It only listens on loopback or private addresses (127.0.0.0/8, ::1,
-// 10/8, 172.16/12, 192.168/16, 100.64/10 for tailnets). There is no public
-// mode in this demo.
+// It only listens on loopback (127.0.0.0/8, ::1, localhost): the data API
+// has no app-user auth yet, so nothing beyond this computer may reach it.
+// It also refuses a database role with superuser rights.
 package main
 
 import (
@@ -30,7 +30,7 @@ import (
 )
 
 func main() {
-	listen := flag.String("listen", "127.0.0.1:8787", "address to listen on (loopback or private only)")
+	listen := flag.String("listen", "127.0.0.1:8787", "address to listen on (loopback only)")
 	dbURL := flag.String("db", os.Getenv("IAPI_DATABASE_URL"), "PostgreSQL URL (or IAPI_DATABASE_URL)")
 	plannerName := flag.String("planner", "mock", "mock | codex (codex is not wired in this demo)")
 	tokenFile := flag.String("token-file", defaultTokenFile(), "where the local admin token is kept (0600)")
@@ -58,6 +58,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer pool.Close()
+	if err := checkLeastPrivilege(ctx, pool); err != nil {
+		log.Fatal(err)
+	}
 	eng := engine.New(pool, p)
 	if err := eng.Migrate(ctx); err != nil {
 		log.Fatalf("migrate: %v", err)
@@ -95,12 +98,7 @@ func adminToken(path string) (string, error) {
 	return t, os.WriteFile(path, []byte(t+"\n"), 0o600)
 }
 
-var privateNets = []netip.Prefix{
-	netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"),
-	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("fc00::/7"),
-}
+var loopback = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
 
 func checkPrivate(addr string) error {
 	host, _, err := net.SplitHostPort(addr)
@@ -114,10 +112,25 @@ func checkPrivate(addr string) error {
 	if err != nil {
 		return fmt.Errorf("listen host must be an IP address or localhost, got %q", host)
 	}
-	for _, p := range privateNets {
+	for _, p := range loopback {
 		if p.Contains(ip) {
 			return nil
 		}
 	}
-	return fmt.Errorf("refusing to listen on %s: this demo only serves loopback or private networks", host)
+	return fmt.Errorf("refusing to listen on %s: the data API has no app-user auth yet, so this demo serves loopback only", host)
+}
+
+// checkLeastPrivilege refuses roles that can do more than own their database.
+func checkLeastPrivilege(ctx context.Context, pool *pgxpool.Pool) error {
+	var user string
+	var super, createRole, createDB, bypass bool
+	err := pool.QueryRow(ctx, `SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls
+		FROM pg_roles WHERE rolname = current_user`).Scan(&user, &super, &createRole, &createDB, &bypass)
+	if err != nil {
+		return err
+	}
+	if super || createRole || createDB || bypass {
+		return fmt.Errorf("database role %q has superuser/createrole/createdb/bypassrls; connect as a plain role that only owns the demo database (see scripts/local-postgres.sh)", user)
+	}
+	return nil
 }

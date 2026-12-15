@@ -5,6 +5,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,14 +24,15 @@ import (
 const (
 	dataSchema = "app"
 	snapSchema = "iapi_snap"
-	lockKey    = 7_200_115 // one writer at a time for schema changes
+	// lockClass is the first key of every resource lock (see lockResource).
+	lockClass int32 = 7_200_115
 )
 
 var (
 	ErrNotFound      = errors.New("not found")
 	ErrNotPending    = errors.New("proposal is not pending")
 	ErrStale         = errors.New("resource changed since this proposal was made; ask again")
-	ErrNeedsDataLoss = errors.New("restore would drop rows written after the snapshot")
+	ErrNeedsDataLoss = errors.New("restore would lose data; confirm with the returned token")
 	ErrBadInput      = errors.New("bad input")
 )
 
@@ -256,8 +259,15 @@ func (e *Engine) Apply(ctx context.Context, id int64) (*contract.Contract, error
 	}
 
 	applyErr := pgx.BeginFunc(ctx, e.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
+		if err := lockResource(ctx, tx, resource, true); err != nil {
 			return err
+		}
+		var st string
+		if err := tx.QueryRow(ctx, `SELECT status FROM iapi.proposals WHERE id=$1 FOR UPDATE`, id).Scan(&st); err != nil {
+			return err
+		}
+		if st != "needs_confirmation" {
+			return fmt.Errorf("%w (status %s)", ErrNotPending, st)
 		}
 		cur, err := e.Current(ctx, tx, resource)
 		if err != nil {
@@ -341,21 +351,47 @@ type RestoreResult struct {
 	UsedSnapshot  string `json:"used_snapshot"`
 	SavedSnapshot string `json:"saved_snapshot"`
 	RowsRestored  int64  `json:"rows_restored"`
-	RowsDropped   int64  `json:"rows_dropped"`
+	RestoreCheck
 }
+
+// RestoreCheck is what a restore would lose, measured under the lock.
+type RestoreCheck struct {
+	// RowsLost: rows whose shared columns are not in the snapshot (added or
+	// edited after it was taken).
+	RowsLost int64 `json:"rows_lost"`
+	// DroppedColumns exist now but not in the target version; their values
+	// leave the live table (they stay in the saved snapshot).
+	DroppedColumns []string `json:"dropped_columns"`
+	// RowsWithDroppedValues: rows holding a non-null value in a dropped column.
+	RowsWithDroppedValues int64 `json:"rows_with_dropped_values"`
+	// ConfirmToken binds a confirmation to exactly this check: resource,
+	// versions, snapshot, counts and a hash of every current row. Any write in
+	// between changes it, so the caller must look again.
+	ConfirmToken string `json:"confirm_token,omitempty"`
+}
+
+// NeedsConfirmError carries the check the caller has to confirm.
+type NeedsConfirmError struct{ Check RestoreCheck }
+
+func (e *NeedsConfirmError) Error() string {
+	return fmt.Sprintf("%v: %d row(s) changed since the snapshot, %d row(s) with values in dropped column(s) %v",
+		ErrNeedsDataLoss, e.Check.RowsLost, e.Check.RowsWithDroppedValues, e.Check.DroppedColumns)
+}
+func (e *NeedsConfirmError) Unwrap() error { return ErrNeedsDataLoss }
 
 // Restore puts a resource back to an earlier version: schema from that
 // version's contract, rows from the snapshot taken when it was left. The
 // current state is snapshotted first, so a restore can itself be undone.
-// Rows written or changed after the snapshot would be lost, so the caller
-// must confirm that explicitly.
-func (e *Engine) Restore(ctx context.Context, resource string, toVersion int, confirmDataLoss bool) (*RestoreResult, error) {
+// If anything would be lost, it returns NeedsConfirmError with a token;
+// only a call carrying that same token, computed again under the lock,
+// goes ahead.
+func (e *Engine) Restore(ctx context.Context, resource string, toVersion int, confirmToken string) (*RestoreResult, error) {
 	if !resourceName.MatchString(resource) {
 		return nil, fmt.Errorf("%w: resource name", ErrBadInput)
 	}
 	var res *RestoreResult
 	err := pgx.BeginFunc(ctx, e.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
+		if err := lockResource(ctx, tx, resource, true); err != nil {
 			return err
 		}
 		cur, err := e.Current(ctx, tx, resource)
@@ -381,18 +417,46 @@ func (e *Engine) Restore(ctx context.Context, resource string, toVersion int, co
 		if err != nil {
 			return err
 		}
-		cols := columnList(*target)
-		// Rows that would not survive: compare on the columns both versions share.
-		common := columnList(contract.Contract{Fields: sharedFields(*cur, *target)})
-		var lost, restored int64
+
+		shared := sharedFields(*cur, *target)
+		check := RestoreCheck{DroppedColumns: []string{}}
+		for _, f := range cur.Fields {
+			if !hasField(shared, f.Name) {
+				check.DroppedColumns = append(check.DroppedColumns, f.Name)
+			}
+		}
+		common := columnList(contract.Contract{Fields: shared})
+		var restored int64
 		q := fmt.Sprintf(`SELECT (SELECT count(*) FROM (SELECT %[1]s FROM %[2]s.%[3]s EXCEPT SELECT %[1]s FROM %[4]s.%[5]s) d),
 			(SELECT count(*) FROM %[4]s.%[5]s)`, common, dataSchema, resource, snapSchema, snap)
-		if err := tx.QueryRow(ctx, q).Scan(&lost, &restored); err != nil {
+		if err := tx.QueryRow(ctx, q).Scan(&check.RowsLost, &restored); err != nil {
 			return err
 		}
-		if lost > 0 && !confirmDataLoss {
-			return fmt.Errorf("%w: %d row(s) differ from snapshot %s", ErrNeedsDataLoss, lost, snap)
+		if len(check.DroppedColumns) > 0 {
+			conds := make([]string, len(check.DroppedColumns))
+			for i, c := range check.DroppedColumns {
+				conds[i] = c + " IS NOT NULL"
+			}
+			q := fmt.Sprintf(`SELECT count(*) FROM %s.%s WHERE %s`, dataSchema, resource, strings.Join(conds, " OR "))
+			if err := tx.QueryRow(ctx, q).Scan(&check.RowsWithDroppedValues); err != nil {
+				return err
+			}
 		}
+		if check.RowsLost > 0 || check.RowsWithDroppedValues > 0 {
+			var rowsHash string
+			q := fmt.Sprintf(`SELECT md5(COALESCE(string_agg(row_to_json(t)::text, '|' ORDER BY id), '')) FROM %s.%s t`, dataSchema, resource)
+			if err := tx.QueryRow(ctx, q).Scan(&rowsHash); err != nil {
+				return err
+			}
+			sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|%s|%d|%v|%d|%s",
+				resource, cur.Version, toVersion, snap, check.RowsLost, check.DroppedColumns, check.RowsWithDroppedValues, rowsHash)))
+			want := hex.EncodeToString(sum[:16])
+			if confirmToken != want {
+				check.ConfirmToken = want
+				return &NeedsConfirmError{Check: check}
+			}
+		}
+
 		var changeID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO iapi.changes (resource, kind, from_version, to_version)
 			VALUES ($1,'restore',$2,$3) RETURNING id`, resource, cur.Version, toVersion).Scan(&changeID); err != nil {
@@ -409,6 +473,7 @@ func (e *Engine) Restore(ctx context.Context, resource string, toVersion int, co
 		if err != nil {
 			return err
 		}
+		cols := columnList(*target)
 		stmts := []string{
 			fmt.Sprintf(`DROP TABLE %s.%s`, dataSchema, resource),
 			ddl,
@@ -423,11 +488,21 @@ func (e *Engine) Restore(ctx context.Context, resource string, toVersion int, co
 		if _, err := tx.Exec(ctx, `UPDATE iapi.current SET version=$2 WHERE resource=$1`, resource, toVersion); err != nil {
 			return err
 		}
+		check.ConfirmToken = ""
 		res = &RestoreResult{Resource: resource, FromVersion: cur.Version, ToVersion: toVersion,
-			UsedSnapshot: snap, SavedSnapshot: saved, RowsRestored: restored, RowsDropped: lost}
+			UsedSnapshot: snap, SavedSnapshot: saved, RowsRestored: restored, RestoreCheck: check}
 		return nil
 	})
 	return res, err
+}
+
+func hasField(fs []contract.Field, name string) bool {
+	for _, f := range fs {
+		if f.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func sharedFields(a, b contract.Contract) []contract.Field {
@@ -451,54 +526,85 @@ func columnList(c contract.Contract) string {
 // Fingerprint hashes the rows of a resource over one version's columns, so
 // evidence can show "same data before and after" without printing it.
 func (e *Engine) Fingerprint(ctx context.Context, resource string, version int) (string, int64, error) {
-	c, err := e.contractVersion(ctx, e.DB, resource, version)
-	if err != nil {
-		return "", 0, err
-	}
 	var sum string
 	var n int64
-	q := fmt.Sprintf(`SELECT md5(COALESCE(string_agg(row_to_json(t)::text, '|' ORDER BY id), '')), count(*)
-		FROM (SELECT %s FROM %s.%s) t`, columnList(*c), dataSchema, resource)
-	err = e.DB.QueryRow(ctx, q).Scan(&sum, &n)
+	err := pgx.BeginFunc(ctx, e.DB, func(tx pgx.Tx) error {
+		if err := lockResource(ctx, tx, resource, false); err != nil {
+			return err
+		}
+		c, err := e.contractVersion(ctx, tx, resource, version)
+		if err != nil {
+			return err
+		}
+		q := fmt.Sprintf(`SELECT md5(COALESCE(string_agg(row_to_json(t)::text, '|' ORDER BY id), '')), count(*)
+			FROM (SELECT %s FROM %s.%s) t`, columnList(*c), dataSchema, resource)
+		return tx.QueryRow(ctx, q).Scan(&sum, &n)
+	})
 	return sum, n, err
 }
 
 // ---------------- data plane ----------------
 
-// List returns rows as JSON objects.
+// List returns rows as JSON objects, under the shared resource lock.
 func (e *Engine) List(ctx context.Context, resource string) ([]json.RawMessage, error) {
-	c, err := e.Current(ctx, e.DB, resource)
-	if err != nil {
-		return nil, err
-	}
-	if c == nil {
+	if !resourceName.MatchString(resource) {
 		return nil, ErrNotFound
 	}
-	rows, err := e.DB.Query(ctx, fmt.Sprintf(`SELECT row_to_json(t) FROM %s.%s t ORDER BY id`, dataSchema, c.Resource))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := []json.RawMessage{}
-	for rows.Next() {
-		var b []byte
-		if err := rows.Scan(&b); err != nil {
-			return nil, err
+	err := pgx.BeginFunc(ctx, e.DB, func(tx pgx.Tx) error {
+		if err := lockResource(ctx, tx, resource, false); err != nil {
+			return err
 		}
-		out = append(out, json.RawMessage(b))
-	}
-	return out, rows.Err()
+		c, err := e.Current(ctx, tx, resource)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return ErrNotFound
+		}
+		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT row_to_json(t) FROM %s.%s t ORDER BY id`, dataSchema, c.Resource))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b []byte
+			if err := rows.Scan(&b); err != nil {
+				return err
+			}
+			out = append(out, json.RawMessage(b))
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // Insert validates a body against the live contract and stores it.
+// The contract is read under the shared resource lock, in the same
+// transaction as the write, so a write never lands mid schema change.
 func (e *Engine) Insert(ctx context.Context, resource string, body map[string]any) (json.RawMessage, error) {
-	c, err := e.Current(ctx, e.DB, resource)
-	if err != nil {
-		return nil, err
-	}
-	if c == nil {
+	if !resourceName.MatchString(resource) {
 		return nil, ErrNotFound
 	}
+	var out json.RawMessage
+	err := pgx.BeginFunc(ctx, e.DB, func(tx pgx.Tx) error {
+		if err := lockResource(ctx, tx, resource, false); err != nil {
+			return err
+		}
+		c, err := e.Current(ctx, tx, resource)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return ErrNotFound
+		}
+		out, err = insertRow(ctx, tx, *c, body)
+		return err
+	})
+	return out, err
+}
+
+func insertRow(ctx context.Context, tx pgx.Tx, c contract.Contract, body map[string]any) (json.RawMessage, error) {
 	for k := range body {
 		if _, ok := c.Field(k); !ok {
 			return nil, fmt.Errorf("%w: field %q is not in %s v%d", ErrBadInput, k, c.Resource, c.Version)
@@ -530,7 +636,7 @@ func (e *Engine) Insert(ctx context.Context, resource string, body map[string]an
 			dataSchema, c.Resource, strings.Join(cols, ", "), strings.Join(ph, ", "))
 	}
 	var b []byte
-	if err := e.DB.QueryRow(ctx, q, args...).Scan(&b); err != nil {
+	if err := tx.QueryRow(ctx, q, args...).Scan(&b); err != nil {
 		return nil, err
 	}
 	return b, nil
@@ -572,6 +678,20 @@ func coerce(f contract.Field, v any) (any, error) {
 		return t, nil
 	}
 	return nil, bad
+}
+
+// Lock rule. Every transaction that reads a resource's contract and then
+// touches its table takes that resource's lock first, and reads the contract
+// only after holding it. Schema changes (Apply, Restore) hold it exclusive;
+// data reads and writes hold it shared, so they run side by side but never
+// in the middle of a schema change.
+func lockResource(ctx context.Context, tx pgx.Tx, resource string, exclusive bool) error {
+	fn := "pg_advisory_xact_lock_shared"
+	if exclusive {
+		fn = "pg_advisory_xact_lock"
+	}
+	_, err := tx.Exec(ctx, "SELECT "+fn+"($1, hashtext($2))", lockClass, resource)
+	return err
 }
 
 type querier interface {

@@ -84,13 +84,18 @@ func (s *Server) listContracts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ToVersion       int  `json:"to_version"`
-		ConfirmDataLoss bool `json:"confirm_data_loss"`
+		ToVersion    int    `json:"to_version"`
+		ConfirmToken string `json:"confirm_token"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	res, err := s.Engine.Restore(r.Context(), r.PathValue("resource"), in.ToVersion, in.ConfirmDataLoss)
+	res, err := s.Engine.Restore(r.Context(), r.PathValue("resource"), in.ToVersion, in.ConfirmToken)
+	var nc *engine.NeedsConfirmError
+	if errors.As(err, &nc) {
+		writeJSON(w, 409, map[string]any{"error": err.Error(), "check": nc.Check})
+		return
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

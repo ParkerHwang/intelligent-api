@@ -1,0 +1,44 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_admin
+          POSTGRES_PASSWORD: ci_admin_pw
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci_admin" --health-interval 2s
+          --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Least-privilege test role and database
+        env:
+          PGPASSWORD: ci_admin_pw
+        run: |
+          psql -h 127.0.0.1 -U ci_admin -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE iapi_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'ci_app_pw';
+          CREATE DATABASE iapi_test OWNER iapi_app;
+          SQL
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: go vet ./...
+      - name: go test (DB tests required, skips fail)
+        shell: bash  # -eo pipefail, so a failing go test fails the step
+        env:
+          IAPI_REQUIRE_DB: "1"
+          IAPI_TEST_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_test
+        run: |
+          go test -count=1 -v ./... 2>&1 | tee test.log
+          ! grep -q -- '--- SKIP' test.log

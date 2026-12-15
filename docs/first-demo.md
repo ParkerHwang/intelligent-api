@@ -1,9 +1,10 @@
 # First demo: evidence
 
-Run on 2026-12-15 (UTC) in a Linux cloud container: Go 1.27.5,
-PostgreSQL 16.15 started by `scripts/local-postgres.sh`-style `initdb` on
-127.0.0.1:55432, fresh `iapi_demo` database. **Planner: MockPlanner (mocked,
-no model, no network).** Not run on the Mac mini yet.
+Run on 2026-12-15 (UTC) in a Linux cloud container: Go 1.27.5, postgres (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
+started by `scripts/local-postgres.sh` (127.0.0.1:55432 only, scram auth,
+server connects as the plain role `iapi_app`), fresh `iapi_demo` database,
+synthetic data only. **Planner: MockPlanner (mocked, no model, no network).**
+Not run on the Mac mini yet.
 
 ## Review checklist
 
@@ -12,37 +13,38 @@ no model, no network).** Not run on the Mac mini yet.
 | First request creates `notes` v1 at `/api/notes` | demo step 1, `TestFirstDemoScenario` | pass |
 | Unknown field and missing required field rejected | demo step 1 (400), test | pass |
 | Second request reuses `notes` and proposes v2 (not a new endpoint) | demo step 2 (`reused_existing: true`, `kind: extend`) | pass |
-| Extend leaves v1 data identical | v1 fingerprint `1fc52227…` before and after | pass |
-| v1 client still works after extend (default applied) | demo step 2, row 4 `priority: 0` | pass |
+| Extend leaves v1 data identical | v1 fingerprint `6fc140d9…` same in steps 1, 2 and after restore | pass |
 | Breaking change blocked by Go policy | demo step 3 (`status: blocked`) | pass |
-| Failure mid-change rolls back schema, contract, rows, snapshot | `TestFirstDemoScenario` step 3 (injected fault after DDL; test-only hook, not exposed over HTTP) | pass |
-| Two proposals from the same version: second refused as stale | `TestStaleProposalIsRefused` | pass |
-| Restore refuses silent data loss | demo step 4 (409, 2 rows) | pass |
-| Restore to v1 brings back exact v1 rows | demo step 4, fingerprint matches step 1 | pass |
-| Restore is itself undoable | demo step 5 (5 rows back, 0 dropped), test checks id sequence | pass |
-| `/v1` refuses missing or wrong admin token; token never printed | demo step 6 (401), `TestControlPlaneNeedsAdminToken` | pass |
-| Server refuses `0.0.0.0` / public listen | `TestCheckPrivate`; manual run printed `refusing to listen on 0.0.0.0` | pass |
+| Failure mid-change rolls back schema, contract, rows, snapshot | `TestFirstDemoScenario` (injected fault after DDL; test-only hook) | pass |
+| Second proposal from the same version refused as stale | `TestStaleProposalIsRefused` | pass |
+| Restore only reports loss on first call (409 + token) | demo step 4 | pass |
+| Loss check counts values that live only in v2-only columns | `TestRestoreCountsValuesInDroppedColumns`, demo step 4 (`rows_with_dropped_values`) | pass |
+| A write after the check makes the token stale | `TestConfirmTokenGoesStaleAfterWrite`, demo step 4b | pass |
+| Data writes wait for a schema change and then use the new contract | `TestWritesWaitForSchemaChangeLock` | pass |
+| Restore to v1 brings back exact v1 rows; restore is undoable | demo steps 4c and 5 (all 6 rows back, incl. the late write) | pass |
+| `/v1` refuses missing or wrong admin token; token never printed | demo step 6 (401), `TestControlPlaneNeedsAdminToken`; token found 0 times in transcript | pass |
+| Server listens on loopback only | `TestCheckPrivate`; manual run printed `refusing to listen on 192.168.1.10` | pass |
+| Server refuses a superuser / createdb / createrole / bypassrls DB role | manual run as `iapi_admin` printed the refusal | pass |
+| DB integration tests cannot skip silently | `IAPI_REQUIRE_DB=1` makes them fail; CI also fails on any `--- SKIP` | pass |
 
 ## Not verified
 
 - Any real model: Codex app-server, Sign in with ChatGPT, token refresh.
-- Running on the Mac mini (it has Go 1.27.1 but no `psql`; PostgreSQL would need installing there).
-- App-user auth on `/api`, concurrency beyond one writer lock, large tables
-  (snapshot copies the whole table), point-in-time recovery with WAL.
-- Restore semantics for rows *edited* (not added) after a snapshot are
-  covered by the EXCEPT check in code but not by a dedicated test.
+- Running on the Mac mini (it has Go 1.27.1 but no PostgreSQL).
+- App-user auth on `/api`, large tables (snapshot copies the whole table),
+  point-in-time recovery with WAL.
 
-## `go test -count=1 -v ./...`
+## `IAPI_REQUIRE_DB=1 go test -count=1 -v ./...`
 
 ```
 === RUN   TestCheckPrivate
 --- PASS: TestCheckPrivate (0.00s)
 PASS
-ok  	github.com/ParkerHwang/intelligent-api/cmd/intelligent-api	0.006s
+ok  	github.com/ParkerHwang/intelligent-api/cmd/intelligent-api	0.012s
 === RUN   TestControlPlaneNeedsAdminToken
 --- PASS: TestControlPlaneNeedsAdminToken (0.00s)
 PASS
-ok  	github.com/ParkerHwang/intelligent-api/internal/api	0.004s
+ok  	github.com/ParkerHwang/intelligent-api/internal/api	0.005s
 === RUN   TestDiff
 --- PASS: TestDiff (0.00s)
 === RUN   TestValidateRejectsUnsafeNames
@@ -52,20 +54,28 @@ ok  	github.com/ParkerHwang/intelligent-api/internal/api	0.004s
 PASS
 ok  	github.com/ParkerHwang/intelligent-api/internal/contract	0.004s
 === RUN   TestFirstDemoScenario
---- PASS: TestFirstDemoScenario (0.06s)
+--- PASS: TestFirstDemoScenario (0.09s)
 === RUN   TestStaleProposalIsRefused
---- PASS: TestStaleProposalIsRefused (0.02s)
+--- PASS: TestStaleProposalIsRefused (0.04s)
+=== RUN   TestRestoreCountsValuesInDroppedColumns
+--- PASS: TestRestoreCountsValuesInDroppedColumns (0.05s)
+=== RUN   TestConfirmTokenGoesStaleAfterWrite
+--- PASS: TestConfirmTokenGoesStaleAfterWrite (0.04s)
+=== RUN   TestWritesWaitForSchemaChangeLock
+--- PASS: TestWritesWaitForSchemaChangeLock (0.33s)
 PASS
-ok  	github.com/ParkerHwang/intelligent-api/internal/engine	0.083s
+ok  	github.com/ParkerHwang/intelligent-api/internal/engine	0.562s
 === RUN   TestMockPlanner
 --- PASS: TestMockPlanner (0.00s)
 === RUN   TestCodexPlannerIsNotWired
 --- PASS: TestCodexPlannerIsNotWired (0.00s)
 PASS
-ok  	github.com/ParkerHwang/intelligent-api/internal/planner	0.005s
+ok  	github.com/ParkerHwang/intelligent-api/internal/planner	0.003s
 ```
 
 ## `scripts/demo.sh` against a running server
+
+Admin token is read from its 0600 file and never printed.
 
 ```
 
@@ -141,15 +151,15 @@ $ curl -X POST http://127.0.0.1:8787/v1/proposals/1/apply
 
 [HTTP 200]
 $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"buy milk","body":"2L"}'
-{"id":1,"created_at":"2026-12-15T17:27:09.924701+00:00","title":"buy milk","body":"2L"}
+{"id":1,"created_at":"2026-12-15T17:57:35.198039+00:00","title":"buy milk","body":"2L"}
 
 [HTTP 201]
 $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"call mom"}'
-{"id":2,"created_at":"2026-12-15T17:27:09.935584+00:00","title":"call mom","body":null}
+{"id":2,"created_at":"2026-12-15T17:57:35.210857+00:00","title":"call mom","body":null}
 
 [HTTP 201]
 $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"ship demo","body":"draft PR"}'
-{"id":3,"created_at":"2026-12-15T17:27:09.94455+00:00","title":"ship demo","body":"draft PR"}
+{"id":3,"created_at":"2026-12-15T17:57:35.223299+00:00","title":"ship demo","body":"draft PR"}
 
 [HTTP 201]
 $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"x","color":"red"}'
@@ -161,7 +171,7 @@ $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"x","color":"red"}'
 $ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1 
 {
   "columns_of_version": 1,
-  "md5": "11fc5d834ab92556b993edb20c78e5ba",
+  "md5": "6fc140d96aa00f40e397906999adb6e8",
   "resource": "notes",
   "rows": 3
 }
@@ -240,53 +250,53 @@ $ curl -X POST http://127.0.0.1:8787/v1/proposals/2/apply
 $ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1 
 {
   "columns_of_version": 1,
-  "md5": "11fc5d834ab92556b993edb20c78e5ba",
+  "md5": "6fc140d96aa00f40e397906999adb6e8",
   "resource": "notes",
   "rows": 3
 }
 
 [HTTP 200]
 $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"v1 client still works"}'
-{"id":4,"created_at":"2026-12-15T17:27:09.998579+00:00","title":"v1 client still works","body":null,"priority":0}
+{"id":4,"created_at":"2026-12-15T17:57:35.293445+00:00","title":"v1 client still works","body":null,"priority":0}
 
 [HTTP 201]
 $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"v2 client","priority":3}'
-{"id":5,"created_at":"2026-12-15T17:27:10.006502+00:00","title":"v2 client","body":null,"priority":3}
+{"id":5,"created_at":"2026-12-15T17:57:35.310345+00:00","title":"v2 client","body":null,"priority":3}
 
 [HTTP 201]
 $ curl -X GET http://127.0.0.1:8787/api/notes 
 [
   {
     "id": 1,
-    "created_at": "2026-12-15T17:27:09.924701+00:00",
+    "created_at": "2026-12-15T17:57:35.198039+00:00",
     "title": "buy milk",
     "body": "2L",
     "priority": 0
   },
   {
     "id": 2,
-    "created_at": "2026-12-15T17:27:09.935584+00:00",
+    "created_at": "2026-12-15T17:57:35.210857+00:00",
     "title": "call mom",
     "body": null,
     "priority": 0
   },
   {
     "id": 3,
-    "created_at": "2026-12-15T17:27:09.94455+00:00",
+    "created_at": "2026-12-15T17:57:35.223299+00:00",
     "title": "ship demo",
     "body": "draft PR",
     "priority": 0
   },
   {
     "id": 4,
-    "created_at": "2026-12-15T17:27:09.998579+00:00",
+    "created_at": "2026-12-15T17:57:35.293445+00:00",
     "title": "v1 client still works",
     "body": null,
     "priority": 0
   },
   {
     "id": 5,
-    "created_at": "2026-12-15T17:27:10.006502+00:00",
+    "created_at": "2026-12-15T17:57:35.310345+00:00",
     "title": "v2 client",
     "body": null,
     "priority": 3
@@ -339,14 +349,44 @@ $ curl -X POST http://127.0.0.1:8787/v1/requests -d '{"request":"add title:int t
 
 [HTTP 201]
 
-## 4. Restore to v1: refused without consent, then done with consent
+## 4. Restore to v1: first call only reports what would be lost (409 + confirm_token)
 $ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version":1}'
 {
-  "error": "restore would drop rows written after the snapshot: 2 row(s) differ from snapshot notes__v1__c2"
+  "check": {
+    "rows_lost": 2,
+    "dropped_columns": [
+      "priority"
+    ],
+    "rows_with_dropped_values": 5,
+    "confirm_token": "6fedbee3dec8d6465a124c0ea9ee8b82"
+  },
+  "error": "restore would lose data; confirm with the returned token: 2 row(s) changed since the snapshot, 5 row(s) with values in dropped column(s) [priority]"
 }
 
 [HTTP 409]
-$ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version":1,"confirm_data_loss":true}'
+
+## 4b. A write after the check makes that token stale (409 again, new token)
+$ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"late write","priority":9}'
+{"id":6,"created_at":"2026-12-15T17:57:35.370816+00:00","title":"late write","body":null,"priority":9}
+
+[HTTP 201]
+$ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version":1,"confirm_token":"6fedbee3dec8d6465a124c0ea9ee8b82"}'
+{
+  "check": {
+    "rows_lost": 3,
+    "dropped_columns": [
+      "priority"
+    ],
+    "rows_with_dropped_values": 6,
+    "confirm_token": "31fddf642234af3cdbcc3387e825af02"
+  },
+  "error": "restore would lose data; confirm with the returned token: 3 row(s) changed since the snapshot, 6 row(s) with values in dropped column(s) [priority]"
+}
+
+[HTTP 409]
+
+## 4c. Confirm with the fresh token
+$ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version":1,"confirm_token":"31fddf642234af3cdbcc3387e825af02"}'
 {
   "resource": "notes",
   "from_version": 2,
@@ -354,7 +394,11 @@ $ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version
   "used_snapshot": "notes__v1__c2",
   "saved_snapshot": "notes__v2__c3",
   "rows_restored": 3,
-  "rows_dropped": 2
+  "rows_lost": 3,
+  "dropped_columns": [
+    "priority"
+  ],
+  "rows_with_dropped_values": 6
 }
 
 [HTTP 200]
@@ -362,19 +406,19 @@ $ curl -X GET http://127.0.0.1:8787/api/notes
 [
   {
     "id": 1,
-    "created_at": "2026-12-15T17:27:09.924701+00:00",
+    "created_at": "2026-12-15T17:57:35.198039+00:00",
     "title": "buy milk",
     "body": "2L"
   },
   {
     "id": 2,
-    "created_at": "2026-12-15T17:27:09.935584+00:00",
+    "created_at": "2026-12-15T17:57:35.210857+00:00",
     "title": "call mom",
     "body": null
   },
   {
     "id": 3,
-    "created_at": "2026-12-15T17:27:09.94455+00:00",
+    "created_at": "2026-12-15T17:57:35.223299+00:00",
     "title": "ship demo",
     "body": "draft PR"
   }
@@ -384,7 +428,7 @@ $ curl -X GET http://127.0.0.1:8787/api/notes
 $ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1 
 {
   "columns_of_version": 1,
-  "md5": "11fc5d834ab92556b993edb20c78e5ba",
+  "md5": "6fc140d96aa00f40e397906999adb6e8",
   "resource": "notes",
   "rows": 3
 }
@@ -399,8 +443,10 @@ $ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version
   "to_version": 2,
   "used_snapshot": "notes__v2__c3",
   "saved_snapshot": "notes__v1__c4",
-  "rows_restored": 5,
-  "rows_dropped": 0
+  "rows_restored": 6,
+  "rows_lost": 0,
+  "dropped_columns": [],
+  "rows_with_dropped_values": 0
 }
 
 [HTTP 200]
@@ -408,38 +454,45 @@ $ curl -X GET http://127.0.0.1:8787/api/notes
 [
   {
     "id": 1,
-    "created_at": "2026-12-15T17:27:09.924701+00:00",
+    "created_at": "2026-12-15T17:57:35.198039+00:00",
     "title": "buy milk",
     "body": "2L",
     "priority": 0
   },
   {
     "id": 2,
-    "created_at": "2026-12-15T17:27:09.935584+00:00",
+    "created_at": "2026-12-15T17:57:35.210857+00:00",
     "title": "call mom",
     "body": null,
     "priority": 0
   },
   {
     "id": 3,
-    "created_at": "2026-12-15T17:27:09.94455+00:00",
+    "created_at": "2026-12-15T17:57:35.223299+00:00",
     "title": "ship demo",
     "body": "draft PR",
     "priority": 0
   },
   {
     "id": 4,
-    "created_at": "2026-12-15T17:27:09.998579+00:00",
+    "created_at": "2026-12-15T17:57:35.293445+00:00",
     "title": "v1 client still works",
     "body": null,
     "priority": 0
   },
   {
     "id": 5,
-    "created_at": "2026-12-15T17:27:10.006502+00:00",
+    "created_at": "2026-12-15T17:57:35.310345+00:00",
     "title": "v2 client",
     "body": null,
     "priority": 3
+  },
+  {
+    "id": 6,
+    "created_at": "2026-12-15T17:57:35.370816+00:00",
+    "title": "late write",
+    "body": null,
+    "priority": 9
   }
 ]
 
