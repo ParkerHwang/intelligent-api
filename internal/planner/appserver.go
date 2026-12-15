@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"regexp"
@@ -100,7 +101,15 @@ type AppServerPlanner struct {
 	Env     []string      // extra environment (secrets are still filtered out)
 	Timeout time.Duration // default: 2 minutes per request
 	Model   string        // optional model override
+	// Logf gets one line per Plan call with each step's duration and the
+	// fixed outcome (see trace). Default: log.Printf.
+	Logf func(format string, args ...any)
+	now  func() time.Time // tests only
 }
+
+// DefaultTimeout is the limit for one whole Plan call (both processes and
+// the model turn) when AppServerPlanner.Timeout is zero.
+const DefaultTimeout = 2 * time.Minute
 
 func (p *AppServerPlanner) Name() string {
 	return "codex app-server (owner's own Sign in with ChatGPT)"
@@ -146,28 +155,45 @@ Use lowercase snake_case names. Do not include "id" or "created_at".
 Do not run commands, read files, browse, or call tools. Answer with the JSON object only.`
 
 // Plan asks the app-server for a structured proposal.
-func (p *AppServerPlanner) Plan(ctx context.Context, request string) (Intent, error) {
+// It never retries by itself: a failed call stores nothing, and the caller
+// decides whether to send the request again.
+func (p *AppServerPlanner) Plan(ctx context.Context, request string) (in Intent, err error) {
 	timeout := p.Timeout
 	if timeout == 0 {
-		timeout = 2 * time.Minute
+		timeout = DefaultTimeout
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	tr := newTrace(p.now)
+	defer func() {
+		logf := p.Logf
+		if logf == nil {
+			logf = log.Printf
+		}
+		logf("%s", tr.line(result(parent, err), timeout))
+	}()
 
+	tr.enter(phaseInspect)
 	inv, err := p.inspect(ctx, true)
 	if err != nil {
 		return Intent{}, err
 	}
+	tr.enter(phaseOpen)
 	s, threadID, err := p.openLocked(ctx, inv)
 	if err != nil {
 		return Intent{}, err
 	}
 	defer s.close()
+	tr.enter(phaseTurn)
+	s.tr = tr
 	text, err := s.runTurn(ctx, threadID, request)
+	s.tr = nil
 	if err != nil {
 		return Intent{}, err
 	}
-	in, err := parseProposal(text)
+	tr.enter(phaseParse)
+	in, err = parseProposal(text)
 	if err != nil {
 		return Intent{}, err
 	}
@@ -703,6 +729,7 @@ type session struct {
 	done    chan struct{}
 	nextID  int
 	mu      sync.Mutex
+	tr      *trace // set during the turn only
 }
 
 func (p *AppServerPlanner) start(ctx context.Context, extraArgs []string) (*session, error) {
@@ -806,6 +833,9 @@ func (s *session) next(ctx context.Context) (rpcMsg, error) {
 		if len(m.ID) > 0 && m.Method != "" {
 			_ = s.write(map[string]any{"id": m.ID, "error": map[string]any{"code": -32601, "message": "intelligent-api does not grant this request"}})
 			return m, fail(ReasonServerAsked)
+		}
+		if m.Method != "" {
+			s.tr.event(m.Method)
 		}
 		return m, nil
 	case <-s.readErr:
@@ -937,6 +967,7 @@ func (s *session) runTurn(ctx context.Context, threadID, request string) (string
 			if !n.WillRetry {
 				return "", fail(ReasonTurnFailed)
 			}
+			s.tr.retry()
 		}
 	}
 }

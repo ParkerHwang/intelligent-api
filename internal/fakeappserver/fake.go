@@ -50,6 +50,7 @@ const (
 	FeatureStuck  = "feature_stuck"  // shell_tool stays on despite --disable
 	NoHooksFlag   = "no_hooks_flag"  // this build has no "hooks" feature to turn off
 	OddMCPName    = "odd_mcp_name"   // an MCP server name that cannot be a -c key
+	RetryThenOK   = "retry_then_ok"  // two stream errors it says it will retry, then the OKAdd answer
 )
 
 // FailureModes are the modes in which the planner must return an error and
@@ -298,6 +299,11 @@ func playTurn(mode, threadID, turnID string, notify func(string, any), send func
 	switch mode {
 	case OKDefine:
 		answer(`{"action":"define","resource":"notes","fields":[{"name":"title","type":"string","required":true,"default":null},{"name":"body","type":"text","required":false,"default":null}]}`)
+	case RetryThenOK:
+		for i := 0; i < 2; i++ {
+			notify("error", map[string]any{"error": map[string]any{"message": SecretText}, "willRetry": true, "threadId": threadID, "turnId": turnID})
+		}
+		fallthrough
 	case OKAdd:
 		answer(`{"action":"add_fields","resource":"notes","fields":[{"name":"priority","type":"int","required":false,"default":"0"}]}`)
 	case NotJSON:

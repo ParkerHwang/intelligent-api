@@ -32,7 +32,8 @@ Not run on the Mac mini yet.
 - Any real model in this run (the planner here is the mock). Since then, one
   real signed-in proposal succeeded on the owner's Mac mini, outside this
   server run (see [app-server-planner.md](app-server-planner.md)). The full
-  server path with a real model is `scripts/smoke.sh`, not run yet.
+  server path with a real model is `scripts/smoke.sh`: 1 of 2 runs passed on
+  the Mac mini (see [smoke.md](smoke.md)).
 - Running the server on the Mac mini (it has Go 1.27.1 but no PostgreSQL).
 - App-user auth on `/api`, large tables (snapshot copies the whole table),
   point-in-time recovery with WAL.

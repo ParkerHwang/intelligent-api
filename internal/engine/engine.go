@@ -38,7 +38,7 @@ var (
 	// ErrPlannerUnavailable is the only text a planner failure ever shows a
 	// client: never the app-server's stderr, its error messages or the model's
 	// answer.
-	ErrPlannerUnavailable = errors.New("the planner gave no valid proposal; nothing was proposed or applied")
+	ErrPlannerUnavailable = errors.New("the planner gave no valid proposal; nothing was proposed or applied, so the same request can be sent again")
 	// ErrPlannerNotSignedIn is the one planner failure the owner can fix
 	// themselves. It also matches ErrPlannerUnavailable.
 	ErrPlannerNotSignedIn error = notSignedIn{}

@@ -35,7 +35,11 @@ func main() {
 	plannerName := flag.String("planner", "mock", "mock | codex (codex = your own signed-in `codex app-server`)")
 	codexBin := flag.String("codex-bin", "codex", "path to the codex CLI used for `app-server` (with -planner codex)")
 	tokenFile := flag.String("token-file", defaultTokenFile(), "where the local admin token is kept (0600)")
+	plannerTimeout := flag.Duration("planner-timeout", planner.DefaultTimeout, "time limit for one -planner codex call (both app-server processes and the model turn); 30s to 10m")
 	flag.Parse()
+	if *plannerTimeout < 30*time.Second || *plannerTimeout > 10*time.Minute {
+		log.Fatal("-planner-timeout must be between 30s and 10m")
+	}
 
 	if err := checkPrivate(*listen); err != nil {
 		log.Fatal(err)
@@ -48,7 +52,7 @@ func main() {
 	case "mock":
 		p = planner.MockPlanner{}
 	case "codex":
-		ap := &planner.AppServerPlanner{Command: []string{*codexBin, "app-server"}}
+		ap := &planner.AppServerPlanner{Command: []string{*codexBin, "app-server"}, Timeout: *plannerTimeout}
 		// Only asks whether a ChatGPT account is signed in; never reads auth files.
 		if err := ap.CheckSignIn(context.Background()); err != nil {
 			log.Printf("warning: %v (requests will fail until you sign in)", err)

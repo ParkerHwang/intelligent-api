@@ -5,11 +5,12 @@ Run on 2026-12-15 (UTC) in a Linux cloud container: Go 1.27.5, PostgreSQL 16
 **No ChatGPT sign-in exists in this container, and it cannot reach
 api.openai.com**, so no real model call was made here.
 
-One real signed-in proposal **has** been made, on the owner's Mac mini, by
-Krispy (see the last rows of the table). That run is reported, not repeated
-here. The full server path with a real model (Go + PostgreSQL + Codex) has
-**not** been run yet; `scripts/smoke.sh` ([docs/smoke.md](smoke.md)) is the
-procedure for it.
+Real signed-in runs were made on the owner's Mac mini by Krispy and are
+reported here, not repeated: one planner-only proposal at `e15e5f0`, and two
+full smoke runs (`scripts/smoke.sh`, [docs/smoke.md](smoke.md)) at `895e40b`.
+**The first smoke run failed at the second model call (HTTP 503 after about
+2 minutes); the second passed end to end.** See the last rows of the table
+and [Preview limits](#preview-limits).
 
 ## What was checked, and against what
 
@@ -34,7 +35,10 @@ procedure for it.
 | Server with `-planner codex` and real app-server, signed out: fixed 503, nothing proposed | **real** Codex 0.177.4 | pass |
 | `RealAppServerLockdown`, `RealAppServerSignedOut`, `RealAppServerLive` at `e15e5f0` | **real** ChatGPT-bundled Codex 0.178.0-alpha.5 on the owner's Mac mini, owner's existing ChatGPT sign-in. Run and reported by Krispy, not rerun here | pass, all three |
 | One real signed-in proposal (`RealAppServerLive`) | same Mac mini run: synthetic `notes` request | pass: `action=define`, `resource=notes`, 2 fields. No auth file copied, no new login needed |
-| Full path with a real model: server + PostgreSQL + signed-in Codex (propose, apply, row, extend, restore) | `scripts/smoke.sh` on the Mac mini | **not run yet** |
+| Full path, smoke run 1 at `895e40b`: request 1 proposal, separate apply, row write | Mac mini, PostgreSQL 16.16 (throwaway SCRAM cluster, loopback, no service), real signed-in Codex. Reported by Krispy | pass |
+| Full path, smoke run 1: request 2 (extend `notes`) | same run | **fail: HTTP 503 after about 2 minutes.** No proposal stored, nothing applied. The reason code was not kept (the temp directory with the server log was deleted), so the cause is **not confirmed**. The time matches the 2-minute planner limit (`timed_out`), but that is an inference |
+| Full path, smoke run 2 at `895e40b`: both real model calls, in-place extend of `notes`, restore to v1, v1 row checked | same Mac mini, fresh throwaway DB, logs kept. Reported by Krispy | **pass** |
+| Result so far | 2 full smoke runs with a real model | **1 of 2 passed**; the other stopped safely at request 2 |
 
 ## How the lockdown works
 
@@ -98,11 +102,57 @@ $ curl -X POST http://127.0.0.1:8787/v1/requests -H "Authorization: Bearer <admi
 ```
 
 Any other planner failure answers exactly
-`{"error": "the planner gave no valid proposal; nothing was proposed or applied"}`
+`{"error": "the planner gave no valid proposal; nothing was proposed or applied, so the same request can be sent again"}`
 with HTTP 503. The reason code (for example `tool_used_in_turn`) goes only
 to the server's own log.
 
-## `IAPI_REQUIRE_DB=1 IAPI_CODEX_BIN=<codex 0.177.4> go test -count=1 -v ./...`
+## Planner call log (one line per model call)
+
+Since the first smoke run's reason code was lost, every `-planner codex`
+call now writes exactly one line to the server's log, on success and on
+failure:
+
+```
+codex planner: result=timed_out phase=turn total_ms=120000 limit_ms=120000 inspect_ms=800 open_ms=1500 turn_ms=117700 parse_ms=0 turn_first_event_ms=0 turn_events=3 stream_retries=1 last_event=item/agentMessage/delta
+```
+
+| Key | Meaning |
+|---|---|
+| `result` | `ok`, `not_signed_in`, `request_canceled` (the HTTP client went away), or a fixed reason code (`timed_out`, `app_server_exited`, `turn_failed`, …) |
+| `phase` | step the call ended in: `inspect` (1st app-server: start, sign-in, feature and MCP list), `open` (2nd app-server: locked start, lockdown checks, thread start), `turn` (the model), `parse` (schema check) |
+| `*_ms`, `total_ms`, `limit_ms` | time spent in each step, in total, and the limit (`-planner-timeout`) |
+| `turn_first_event_ms`, `turn_events` | how soon the app-server sent anything for the turn, and how many events came (`-1`/`0`: nothing at all) |
+| `stream_retries` | stream errors the app-server said it would retry by itself |
+| `last_event` | protocol method name of the last turn event (only if it looks like one; otherwise `other`) |
+
+The line holds only fixed words, numbers and a checked method name: never
+the request, the model's answer, ids, paths, account details or app-server
+stderr. `TestPlanLogsOneSafeLinePerCall` checks this for 10 outcomes with a
+planted secret and a marked request text; `TestTraceLineIsFixedFormat` pins
+the format. `scripts/smoke.sh` prints these lines at the end of every run,
+also when it fails and deletes its directory.
+
+## Preview limits
+
+- A real model call can be slow or fail. Each call starts two fresh
+  app-server processes (inspect, then locked) and then waits for the model;
+  the whole call has one limit, 2 minutes by default, set with
+  `-planner-timeout` (30s to 10m). On the Mac mini, 1 of 2 full smoke runs
+  stopped at the second call with HTTP 503 after about 2 minutes.
+- **No automatic retry.** The server never repeats a request by itself, so
+  one request never becomes two model calls or two proposals behind your
+  back.
+- **Safe to send again.** A 503 stores nothing: no proposal, no contract, no
+  table change (`TestAppServerFailureChangesNothing`). The operator can send
+  the same request again; it is planned from the current contract version.
+  Check the `codex planner:` log line first: `not_signed_in` needs
+  `codex login`; `user_tool_still_enabled` or `lockdown_unavailable` will
+  fail the same way again; `timed_out` with a large `turn_ms` may pass on a
+  second try or with a longer `-planner-timeout`.
+- Nothing is applied without the separate apply call, so a slow or failed
+  call never leaves a half-made change.
+
+## `IAPI_REQUIRE_DB=1 IAPI_CODEX_BIN=<codex 0.177.4> go test -count=1 -v ./...` (at `e15e5f0`)
 
 ```
 --- PASS: TestCheckPrivate (0.00s)

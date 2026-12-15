@@ -38,7 +38,7 @@ against its own rules, reuses what already exists, and owns the database.
 | Contract rules, reuse detection, DDL, snapshots, restore | **Real** Go + PostgreSQL 16, covered by tests |
 | HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback only (`/api` has no auth), admin token for `/v1` |
 | Turning a request into a contract (default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
-| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). On the owner's Mac mini (Codex 0.178.0-alpha.5, own sign-in) the lockdown and signed-out checks pass and **one real proposal succeeded** (reported by Krispy). The **full server path with a real model is not verified yet**: run `scripts/smoke.sh` |
+| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). On the owner's Mac mini (Codex 0.178.0-alpha.5, own sign-in, reported by Krispy) the lockdown and signed-out checks pass, one real proposal succeeded, and the **full smoke with a real model passed 1 of 2 runs**: the other stopped at the second call with HTTP 503 after about 2 minutes, storing nothing (cause not confirmed). See [Preview limits](docs/app-server-planner.md#preview-limits) |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
 | Public exposure, tunnels, deploy | **Not built**, on purpose |
 
@@ -74,6 +74,12 @@ against its own rules, reuses what already exists, and owns the database.
   a missing `default`, more than 40 fields, a default over 200 characters,
   or anything after the object). Nothing is stored, and the HTTP answer is a
   fixed 503 message: never app-server or model text.
+- **No automatic retry.** After a 503 the same request can be sent again,
+  since nothing was stored. One request takes at most `-planner-timeout`
+  (default 2m, 30s to 10m) for both processes and the model turn.
+- Every call writes one `codex planner:` log line with each step's time and
+  the fixed end reason, never the request or the answer
+  ([format](docs/app-server-planner.md#planner-call-log-one-line-per-model-call)).
 - A valid answer is stored as a pending proposal only. The Go policy and your
   apply call still decide whether anything changes.
 

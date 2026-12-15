@@ -16,7 +16,9 @@
 #
 # Optional: IAPI_SMOKE_PG_PORT (55433), IAPI_SMOKE_PORT (8788),
 #           IAPI_CODEX_BIN (codex on PATH), IAPI_BIN (prebuilt server binary),
+#           IAPI_SMOKE_PLANNER_TIMEOUT (server -planner-timeout, e.g. 4m; default 2m),
 #           IAPI_SMOKE_KEEP=1 (keep the temp directory for inspection).
+# No step is retried automatically. A planner 503 stores nothing; run again.
 # Exit status 0 means every check passed. Transcript: $WORK/smoke.log.
 set -euo pipefail
 umask 077
@@ -47,6 +49,13 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/iapi-smoke.XXXXXX")"
 LOG="$WORK/smoke.log"
 SERVER_PID=""
 cleanup() {
+  # The planner's one line per model call (fixed words, step times and the
+  # end reason; no request, answer, token or path) is the safe part of the
+  # server log, so it is shown even when the directory is deleted.
+  if [ -f "$WORK/server.log" ] && grep -q 'codex planner:' "$WORK/server.log"; then
+    echo "## planner calls (step times in ms, end reason)" >&2
+    grep -o 'codex planner: .*' "$WORK/server.log" >&2 || true
+  fi
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null || true
   if [ -d "$WORK/pg/data" ]; then
     "$PG_BIN/pg_ctl" -D "$WORK/pg/data" -m fast stop >/dev/null 2>&1 || true
@@ -65,8 +74,9 @@ DB_URL=$(printf '%s\n' "$PG_OUT" | sed -n 's/^export IAPI_DATABASE_URL=//p')
 say "## 2. Build and start the server (planner: $PLANNER, 127.0.0.1:$PORT)"
 BIN="${IAPI_BIN:-$WORK/intelligent-api}"
 if [ -z "${IAPI_BIN:-}" ]; then (cd "$ROOT" && go build -o "$BIN" ./cmd/intelligent-api); fi
-IAPI_DATABASE_URL="$DB_URL" "$BIN" -planner "$PLANNER" -codex-bin "$CODEX" \
-  -listen "127.0.0.1:$PORT" -token-file "$WORK/admin-token" >"$WORK/server.log" 2>&1 &
+SERVER_ARGS=(-planner "$PLANNER" -codex-bin "$CODEX" -listen "127.0.0.1:$PORT" -token-file "$WORK/admin-token")
+[ -n "${IAPI_SMOKE_PLANNER_TIMEOUT:-}" ] && SERVER_ARGS+=(-planner-timeout "$IAPI_SMOKE_PLANNER_TIMEOUT")
+IAPI_DATABASE_URL="$DB_URL" "$BIN" "${SERVER_ARGS[@]}" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do curl -fsS "$URL/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
 curl -fsS "$URL/healthz" >/dev/null 2>&1 || { cat "$WORK/server.log" >&2; die "server did not start"; }
@@ -104,7 +114,7 @@ fi
 
 say "## 3. Request 1: the planner proposes; nothing is created yet"
 call POST /v1/requests "{\"request\":\"$ASK1\"}" admin
-[ "$CODE" = 503 ] && die "planner unavailable (see the error above; for codex: run codex login, Sign in with ChatGPT)"
+[ "$CODE" = 503 ] && die "planner gave no proposal for request 1 (see the planner line below; nothing was stored; for not signed in: codex login, Sign in with ChatGPT)"
 expect 201 "request 1"
 [ "$(field resource)" = notes ] || die "proposal is for '$(field resource)', not notes (model output differed; see $LOG)"
 [ "$(field kind)" = create ] && [ "$(field status)" = needs_confirmation ] || die "request 1 is not a pending create"
@@ -123,6 +133,9 @@ FP_BEFORE=$(nested md5)
 
 say "## 5. Request 2 extends the same API (no new endpoint), then apply"
 call POST /v1/requests "{\"request\":\"$ASK2\"}" admin
+# No automatic retry: a 503 stores nothing, so the operator can run the
+# smoke again (or, on a real server, send the same request again).
+[ "$CODE" = 503 ] && die "planner gave no proposal for request 2 (see the planner line below; nothing was stored or applied)"
 expect 201 "request 2"
 [ "$(field resource)" = notes ] && [ "$(field kind)" = extend ] && [ "$(field reused_existing)" = true ] \
   || die "request 2 did not extend notes (kind=$(field kind), reused=$(field reused_existing))"
