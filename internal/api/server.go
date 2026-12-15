@@ -1,0 +1,168 @@
+// Package api serves two doors from one process:
+//   - /v1/...  control plane: requests, proposals, restore (admin token)
+//   - /api/... data plane: only paths that a live contract opens
+package api
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/ParkerHwang/intelligent-api/internal/engine"
+)
+
+type Server struct {
+	Engine     *engine.Engine
+	AdminToken string
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "planner": s.Engine.Planner.Name()})
+	})
+	mux.Handle("POST /v1/requests", s.admin(s.postRequest))
+	mux.Handle("POST /v1/proposals/{id}/apply", s.admin(s.applyProposal))
+	mux.Handle("GET /v1/contracts", s.admin(s.listContracts))
+	mux.Handle("POST /v1/resources/{resource}/restore", s.admin(s.restore))
+	mux.Handle("GET /v1/resources/{resource}/fingerprint", s.admin(s.fingerprint))
+	mux.HandleFunc("GET /api/{resource}", s.list)
+	mux.HandleFunc("POST /api/{resource}", s.insert)
+	return mux
+}
+
+func (s *Server) admin(h http.HandlerFunc) http.Handler {
+	want := []byte("Bearer " + s.AdminToken)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.AdminToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			writeJSON(w, 401, map[string]string{"error": "admin token required"})
+			return
+		}
+		h(w, r)
+	})
+}
+
+func (s *Server) postRequest(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Request string `json:"request"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	p, err := s.Engine.Propose(r.Context(), in.Request)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, p)
+}
+
+func (s *Server) applyProposal(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, engine.ErrBadInput)
+		return
+	}
+	c, err := s.Engine.Apply(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"applied": true, "contract": c, "path": c.Path()})
+}
+
+func (s *Server) listContracts(w http.ResponseWriter, r *http.Request) {
+	cs, err := s.Engine.Contracts(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, cs)
+}
+
+func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ToVersion       int  `json:"to_version"`
+		ConfirmDataLoss bool `json:"confirm_data_loss"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	res, err := s.Engine.Restore(r.Context(), r.PathValue("resource"), in.ToVersion, in.ConfirmDataLoss)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) fingerprint(w http.ResponseWriter, r *http.Request) {
+	v, err := strconv.Atoi(r.URL.Query().Get("version"))
+	if err != nil {
+		writeErr(w, engine.ErrBadInput)
+		return
+	}
+	sum, n, err := s.Engine.Fingerprint(r.Context(), r.PathValue("resource"), v)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"resource": r.PathValue("resource"), "columns_of_version": v, "rows": n, "md5": sum})
+}
+
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Engine.List(r.Context(), r.PathValue("resource"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, rows)
+}
+
+func (s *Server) insert(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if !readJSON(w, r, &body) {
+		return
+	}
+	row, err := s.Engine.Insert(r.Context(), r.PathValue("resource"), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, _ = w.Write(append(row, '\n'))
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(v); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "invalid JSON body"})
+		return false
+	}
+	return true
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	code := 500
+	switch {
+	case errors.Is(err, engine.ErrNotFound):
+		code = 404
+	case errors.Is(err, engine.ErrBadInput):
+		code = 400
+	case errors.Is(err, engine.ErrNotPending), errors.Is(err, engine.ErrStale), errors.Is(err, engine.ErrNeedsDataLoss):
+		code = 409
+	}
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
