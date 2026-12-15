@@ -157,10 +157,20 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = 404
 	case errors.Is(err, engine.ErrBadInput):
 		code = 400
+	case errors.Is(err, engine.ErrPlannerUnavailable):
+		code = 503
 	case errors.Is(err, engine.ErrNotPending), errors.Is(err, engine.ErrStale), errors.Is(err, engine.ErrNeedsDataLoss):
 		code = 409
 	}
-	writeJSON(w, code, map[string]string{"error": err.Error()})
+	msg := err.Error()
+	if code == 503 {
+		// Fixed text only: nothing from the app-server or the model.
+		msg = engine.ErrPlannerUnavailable.Error()
+		if errors.Is(err, engine.ErrPlannerNotSignedIn) {
+			msg = engine.ErrPlannerNotSignedIn.Error()
+		}
+	}
+	writeJSON(w, code, map[string]string{"error": msg})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

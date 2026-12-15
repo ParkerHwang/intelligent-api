@@ -100,25 +100,3 @@ func parseFields(list string) ([]contract.Field, error) {
 	}
 	return out, nil
 }
-
-// ---------------------------------------------------------------------------
-// Real planner: NOT WIRED IN THIS DEMO.
-//
-// The real path, per OpenAI's Sign in with ChatGPT (SIWC) docs for open-source
-// apps, is: the owner signs in on their own computer, the app keeps the
-// credential file in owner-only storage, starts `codex app-server` as a child
-// process with ACCESS_TOKEN set from that file, and talks JSON over stdio.
-// This demo never reads, copies or asks for a token, so CodexPlanner always
-// refuses. Wiring it is a separate step that the owner runs and signs in to.
-// ---------------------------------------------------------------------------
-
-// ErrNotSignedIn is returned until a real SIWC sign-in is wired.
-var ErrNotSignedIn = errors.New("codex planner not wired: needs the owner's own Sign in with ChatGPT on the server computer (not done in this demo)")
-
-type CodexPlanner struct{}
-
-func (CodexPlanner) Name() string { return "codex app-server via SIWC (not wired)" }
-
-func (CodexPlanner) Plan(context.Context, string) (Intent, error) {
-	return Intent{}, ErrNotSignedIn
-}

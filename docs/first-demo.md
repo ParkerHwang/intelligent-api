@@ -29,8 +29,12 @@ Not run on the Mac mini yet.
 
 ## Not verified
 
-- Any real model: Codex app-server, Sign in with ChatGPT, token refresh.
-- Running on the Mac mini (it has Go 1.27.1 but no PostgreSQL).
+- Any real model in this run (the planner here is the mock). Since then, one
+  real signed-in proposal succeeded on the owner's Mac mini, outside this
+  server run (see [app-server-planner.md](app-server-planner.md)). The full
+  server path with a real model is `scripts/smoke.sh`: 1 of 2 runs passed on
+  the Mac mini (see [smoke.md](smoke.md)).
+- Running the server on the Mac mini (it has Go 1.27.1 but no PostgreSQL).
 - App-user auth on `/api`, large tables (snapshot copies the whole table),
   point-in-time recovery with WAL.
 
@@ -80,7 +84,7 @@ Admin token is read from its 0600 file and never printed.
 ```
 
 ## 0. Health (which planner is active)
-$ curl -X GET http://127.0.0.1:8787/healthz 
+$ curl -X GET http://127.0.0.1:8787/healthz
 {
   "ok": true,
   "planner": "mock (deterministic parser, no model)"
@@ -128,7 +132,7 @@ $ curl -X POST http://127.0.0.1:8787/v1/requests -d '{"request":"create notes wi
 }
 
 [HTTP 201]
-$ curl -X POST http://127.0.0.1:8787/v1/proposals/1/apply 
+$ curl -X POST http://127.0.0.1:8787/v1/proposals/1/apply
 {
   "applied": true,
   "contract": {
@@ -168,7 +172,7 @@ $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"x","color":"red"}'
 }
 
 [HTTP 400]
-$ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1 
+$ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1
 {
   "columns_of_version": 1,
   "md5": "6fc140d96aa00f40e397906999adb6e8",
@@ -220,7 +224,7 @@ $ curl -X POST http://127.0.0.1:8787/v1/requests -d '{"request":"make notes api 
 }
 
 [HTTP 201]
-$ curl -X POST http://127.0.0.1:8787/v1/proposals/2/apply 
+$ curl -X POST http://127.0.0.1:8787/v1/proposals/2/apply
 {
   "applied": true,
   "contract": {
@@ -247,7 +251,7 @@ $ curl -X POST http://127.0.0.1:8787/v1/proposals/2/apply
 }
 
 [HTTP 200]
-$ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1 
+$ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1
 {
   "columns_of_version": 1,
   "md5": "6fc140d96aa00f40e397906999adb6e8",
@@ -264,7 +268,7 @@ $ curl -X POST http://127.0.0.1:8787/api/notes -d '{"title":"v2 client","priorit
 {"id":5,"created_at":"2026-12-15T17:57:35.310345+00:00","title":"v2 client","body":null,"priority":3}
 
 [HTTP 201]
-$ curl -X GET http://127.0.0.1:8787/api/notes 
+$ curl -X GET http://127.0.0.1:8787/api/notes
 [
   {
     "id": 1,
@@ -304,7 +308,7 @@ $ curl -X GET http://127.0.0.1:8787/api/notes
 ]
 
 [HTTP 200]
-$ curl -X GET http://127.0.0.1:8787/v1/contracts 
+$ curl -X GET http://127.0.0.1:8787/v1/contracts
 [
   {
     "resource": "notes",
@@ -402,7 +406,7 @@ $ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version
 }
 
 [HTTP 200]
-$ curl -X GET http://127.0.0.1:8787/api/notes 
+$ curl -X GET http://127.0.0.1:8787/api/notes
 [
   {
     "id": 1,
@@ -425,7 +429,7 @@ $ curl -X GET http://127.0.0.1:8787/api/notes
 ]
 
 [HTTP 200]
-$ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1 
+$ curl -X GET http://127.0.0.1:8787/v1/resources/notes/fingerprint?version=1
 {
   "columns_of_version": 1,
   "md5": "6fc140d96aa00f40e397906999adb6e8",
@@ -450,7 +454,7 @@ $ curl -X POST http://127.0.0.1:8787/v1/resources/notes/restore -d '{"to_version
 }
 
 [HTTP 200]
-$ curl -X GET http://127.0.0.1:8787/api/notes 
+$ curl -X GET http://127.0.0.1:8787/api/notes
 [
   {
     "id": 1,
@@ -499,7 +503,7 @@ $ curl -X GET http://127.0.0.1:8787/api/notes
 [HTTP 200]
 
 ## 6. Control plane without the admin token
-$ curl -X GET http://127.0.0.1:8787/v1/contracts 
+$ curl -X GET http://127.0.0.1:8787/v1/contracts
 {
   "error": "admin token required"
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -34,7 +35,21 @@ var (
 	ErrStale         = errors.New("resource changed since this proposal was made; ask again")
 	ErrNeedsDataLoss = errors.New("restore would lose data; confirm with the returned token")
 	ErrBadInput      = errors.New("bad input")
+	// ErrPlannerUnavailable is the only text a planner failure ever shows a
+	// client: never the app-server's stderr, its error messages or the model's
+	// answer.
+	ErrPlannerUnavailable = errors.New("the planner gave no valid proposal; nothing was proposed or applied, so the same request can be sent again")
+	// ErrPlannerNotSignedIn is the one planner failure the owner can fix
+	// themselves. It also matches ErrPlannerUnavailable.
+	ErrPlannerNotSignedIn error = notSignedIn{}
 )
+
+type notSignedIn struct{}
+
+func (notSignedIn) Error() string {
+	return "codex app-server is not signed in with ChatGPT on this computer: run `codex login` yourself and choose Sign in with ChatGPT; nothing was proposed or applied"
+}
+func (notSignedIn) Is(target error) bool { return target == ErrPlannerUnavailable }
 
 var resourceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
@@ -144,6 +159,14 @@ func (e *Engine) Contracts(ctx context.Context) ([]contract.Contract, error) {
 // the database changes except one row in iapi.proposals.
 func (e *Engine) Propose(ctx context.Context, request string) (*Proposal, error) {
 	intent, err := e.Planner.Plan(ctx, request)
+	if errors.Is(err, planner.ErrNotSignedIn) {
+		return nil, ErrPlannerNotSignedIn // nothing stored
+	}
+	if errors.Is(err, planner.ErrPlanner) {
+		// Only a fixed reason code reaches the local log; nothing stored.
+		log.Printf("planner: no proposal (%s)", planner.ReasonOf(err))
+		return nil, ErrPlannerUnavailable
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadInput, err)
 	}
