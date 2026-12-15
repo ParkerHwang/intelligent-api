@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,7 +47,7 @@ func TestMain(m *testing.M) {
 // the engine never touches the database (it has none here).
 func TestSignedOutPlannerIs503(t *testing.T) {
 	p := &planner.AppServerPlanner{
-		Command: []string{os.Args[0], "-test.run=^$"},
+		Command: []string{os.Args[0], "-test.run=^$", "--"},
 		Env:     []string{fakeappserver.EnvMode + "=" + fakeappserver.SignedOut},
 		Timeout: 3 * time.Second,
 	}
@@ -57,5 +58,30 @@ func TestSignedOutPlannerIs503(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "codex login") {
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Every other planner failure gives the same fixed 503 body: no app-server
+// stderr, error message or model text, even when those carry a secret.
+func TestPlannerFailureIsFixed503(t *testing.T) {
+	want, _ := json.Marshal(map[string]string{"error": engine.ErrPlannerUnavailable.Error()})
+	for _, mode := range []string{fakeappserver.Crash, fakeappserver.ErrorText, fakeappserver.NotJSON, fakeappserver.TurnFailed, fakeappserver.LeakMCP} {
+		p := &planner.AppServerPlanner{
+			Command: []string{os.Args[0], "-test.run=^$", "--"},
+			Env:     []string{fakeappserver.EnvMode + "=" + mode},
+			Timeout: 3 * time.Second,
+		}
+		h := (&Server{Engine: engine.New(nil, p), AdminToken: "secret"}).Handler()
+		req := httptest.NewRequest("POST", "/v1/requests", strings.NewReader(`{"request":"a notes api"}`))
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var got map[string]string
+		if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatalf("%s: got %d %s", mode, rec.Code, rec.Body.String())
+		}
+		if g, _ := json.Marshal(got); string(g) != string(want) || strings.Contains(rec.Body.String(), fakeappserver.SecretText) {
+			t.Fatalf("%s: body %s, want exactly %s", mode, rec.Body.String(), want)
+		}
 	}
 }

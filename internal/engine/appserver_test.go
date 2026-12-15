@@ -19,7 +19,7 @@ func TestMain(m *testing.M) {
 // fakePlanner is the real AppServerPlanner talking to the TEST DOUBLE.
 func fakePlanner(mode string) *planner.AppServerPlanner {
 	return &planner.AppServerPlanner{
-		Command: []string{os.Args[0], "-test.run=^$"},
+		Command: []string{os.Args[0], "-test.run=^$", "--"},
 		Env:     []string{fakeappserver.EnvMode + "=" + mode},
 		Timeout: time.Second,
 	}
@@ -92,16 +92,11 @@ func TestAppServerFailureChangesNothing(t *testing.T) {
 	  + (SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('app','iapi_snap'))`
 	before := count(t, e, state)
 
-	for _, mode := range []string{
-		fakeappserver.SignedOut, fakeappserver.APIKey, fakeappserver.NotJSON,
-		fakeappserver.ExtraField, fakeappserver.BadType, fakeappserver.ToolUse,
-		fakeappserver.ServerRequest, fakeappserver.TurnFailed, fakeappserver.Hang,
-		fakeappserver.Crash,
-	} {
+	for _, mode := range fakeappserver.FailureModes {
 		e.Planner = fakePlanner(mode)
 		_, err := e.Propose(ctx, "add priority:int=0 to notes")
-		if !errors.Is(err, ErrPlannerUnavailable) {
-			t.Fatalf("%s: want ErrPlannerUnavailable, got %v", mode, err)
+		if !errors.Is(err, ErrPlannerUnavailable) || (err != ErrPlannerUnavailable && err != ErrPlannerNotSignedIn) {
+			t.Fatalf("%s: want a fixed planner error, got %v", mode, err)
 		}
 		if got := count(t, e, state); got != before {
 			t.Fatalf("%s: state changed %d -> %d", mode, before, got)

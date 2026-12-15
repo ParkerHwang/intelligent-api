@@ -60,3 +60,7 @@ jobs:
           go test -count=1 -v ./... 2>&1 | tee test.log
           # Only the owner-only live sign-in test may skip in CI.
           if grep -- '--- SKIP' test.log | grep -v 'TestRealAppServerLive'; then exit 1; fi
+          # The real-binary checks must have run and passed.
+          for t in TestRealAppServerLockdown TestRealAppServerSignedOut; do
+            grep -q -- "--- PASS: $t " test.log || { echo "$t did not pass"; exit 1; }
+          done

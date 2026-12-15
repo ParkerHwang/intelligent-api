@@ -38,7 +38,7 @@ against its own rules, reuses what already exists, and owns the database.
 | Contract rules, reuse detection, DDL, snapshots, restore | **Real** Go + PostgreSQL 16, covered by tests |
 | HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback only (`/api` has no auth), admin token for `/v1` |
 | Turning a request into a contract (default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
-| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out*. A real signed-in model call is **not verified yet** (see below) |
+| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). A real signed-in model call is **not verified yet** (see below) |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
 | Public exposure, tunnels, deploy | **Not built**, on purpose |
 
@@ -48,14 +48,32 @@ against its own rules, reuses what already exists, and owns the database.
   uses whatever sign-in you already made with `codex login`. It never reads,
   copies or passes a token or auth file; it only asks `account/read` whether
   a ChatGPT account is signed in, and stops there if not (HTTP 503).
+- **Your personal tools are off before the session exists.** A first,
+  thread-less app-server process only reads the feature list and the MCP
+  server names (it starts no MCP server and runs no hook). The proposal
+  process is then started with `--disable` for hooks, plugins, apps, the
+  shell, browser, computer-use, image, memory and sub-agent features this
+  Codex build has, `web_search="disabled"`, and
+  `mcp_servers.<name>.enabled=false` for every MCP server you configured.
+  Before any turn, the planner checks the thread reports every MCP server
+  `disabled` with no tools, no hooks, no apps and no enabled plugin. If a
+  switch is missing in your Codex build, or anything still shows up, it stops
+  with no proposal (`lockdown_unavailable` / `user_tool_still_enabled`).
+- The app-server gets an allowlisted environment only (PATH, HOME,
+  CODEX_HOME, locale, temp dirs, proxy and CA settings). Database URLs, the
+  admin token, `PG*`, `IAPI_*` and anything named like a token, secret,
+  password or API key are never passed. Its stderr is discarded.
 - The turn runs in an empty temp directory with a read-only sandbox, no
   approvals, an ephemeral thread and an output JSON Schema, so the model can
   only return one proposal object: `{action, resource, fields[]}`.
 - Anything else means **no proposal**: signed out or API-key account, the
-  app-server asking the client for approval or input, any tool use (command,
-  file change, MCP, web search), a failed or timed-out turn, a crash, or an
-  answer that is not exactly one schema-valid object (extra keys such as
-  `sql` are rejected). Nothing is stored in that case.
+  app-server asking the client for approval or input, any tool starting
+  (command, file change, MCP, web search, sub-agent; the turn is interrupted
+  as soon as it starts), a failed or timed-out turn, a crash, or an answer
+  that is not exactly one schema-valid object (unknown or duplicate keys,
+  a missing `default`, more than 40 fields, a default over 200 characters,
+  or anything after the object). Nothing is stored, and the HTTP answer is a
+  fixed 503 message: never app-server or model text.
 - A valid answer is stored as a pending proposal only. The Go policy and your
   apply call still decide whether anything changes.
 
@@ -66,8 +84,9 @@ Nothing below copies credentials. Step 3 makes one model call on your plan.
 ```sh
 codex login status        # expect: Logged in using ChatGPT (else: codex login, Sign in with ChatGPT)
 git fetch origin codex/app-server-planner && git checkout FETCH_HEAD
-# 1. Protocol check against your Codex build, forced signed-out (fresh CODEX_HOME, no model call):
-IAPI_CODEX_BIN="$(command -v codex)" go test -count=1 ./internal/planner -run RealAppServerSignedOut -v
+# 1. Protocol and lockdown checks against your Codex build (throwaway signed-out
+#    CODEX_HOME with a canary MCP server and hooks; loopback stand-in model; no model call):
+IAPI_CODEX_BIN="$(command -v codex)" go test -count=1 ./internal/planner -run 'RealAppServer(SignedOut|Lockdown)' -v
 # 2. All tests that need no database:
 go test -count=1 ./internal/planner ./internal/api ./internal/contract
 # 3. One live proposal with your own sign-in (prints the proposal):
