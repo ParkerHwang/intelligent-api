@@ -1,0 +1,76 @@
+# intelligent-api
+
+A personal backend server you run on your own computer (Mac mini or a VM).
+Your local Codex asks it for backend APIs; the server checks every request
+against its own rules, reuses what already exists, and owns the database.
+
+> **Status: first local demo.** One person, one project, loopback only
+> (127.0.0.1 / ::1). The server-side AI is a **mock** (see below). Not for real data.
+
+## What the first demo shows
+
+1. **One request makes one API.** `create notes with title!, body:text`
+   becomes contract `notes` v1 and opens `POST/GET /api/notes`.
+2. **A second request extends the same contract.** Asking for notes again with
+   a new `priority` field is answered with *"notes already exists (v1). Extend
+   it to v2 instead of making a new endpoint?"*. After apply, the path stays
+   `/api/notes`, existing rows get the default, and v1 clients still work.
+3. **DB change, failure and restore on sample data.**
+   - Every change runs in one PostgreSQL transaction, with a snapshot first.
+     A failure mid-change (tested with an injected fault) leaves schema,
+     contract and rows exactly as they were.
+   - Breaking changes (type change, removal, new required field without a
+     default) are blocked by the Go server, whatever the planner says.
+   - `restore` puts a resource back to an earlier version from its snapshot.
+     The first call only reports what would be lost (rows written since the
+     snapshot, and values living only in columns the old version lacks) and
+     returns a `confirm_token`. The token is tied to that exact state: any
+     write in between makes it stale. Restore snapshots the current state
+     first, so it can be undone.
+   - Apply/Restore take an exclusive per-resource lock; data reads and writes
+     take the shared one and read the contract under it, so nothing slips in
+     between the check, the snapshot and the DROP.
+
+## What is real and what is mocked
+
+| Part | In this demo |
+|---|---|
+| Contract rules, reuse detection, DDL, snapshots, restore | **Real** Go + PostgreSQL 16, covered by tests |
+| HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback only (`/api` has no auth), admin token for `/v1` |
+| Turning a request into a contract | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
+| Codex app-server via Sign in with ChatGPT | **Not wired**: `-planner codex` always refuses (`ErrNotSignedIn`) |
+| App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
+| Public exposure, tunnels, deploy | **Not built**, on purpose |
+
+What a real ChatGPT sign-in would still need to prove (not verified here):
+that `codex app-server`, started as a child process with the owner's own
+SIWC access token, returns intents in this contract format; that refresh works
+on the server computer; and that this use fits OpenAI's terms for a
+self-hosted runtime the owner controls. Per OpenAI's SIWC docs the sign-in is
+done by the owner on their own machine; this repo never reads or copies tokens.
+
+## Run it
+
+Needs Go 1.25+ and PostgreSQL 16 binaries (`initdb`, `pg_ctl`, `psql`).
+
+```sh
+eval "$(./scripts/local-postgres.sh | grep ^export)"  # throwaway DB in ./.iapi-pg, synthetic data only
+# sets PGPASSFILE (0600) and IAPI_DATABASE_URL / IAPI_TEST_DATABASE_URL as role iapi_app
+go run ./cmd/intelligent-api                      # listens on 127.0.0.1:8787, writes ~/.intelligent-api/admin-token (0600)
+./scripts/demo.sh                                 # in another shell: full HTTP walkthrough
+```
+
+Tests (the DB test wipes only a database whose name ends in `_test`):
+
+```sh
+IAPI_REQUIRE_DB=1 go test -count=1 -v ./...   # IAPI_REQUIRE_DB=1: DB tests fail instead of skip
+```
+
+## Layout
+
+- `internal/contract` — the interface format and the v1 change policy
+- `internal/planner` — planner seam: `MockPlanner` (mock) and `CodexPlanner` (not wired)
+- `internal/engine` — proposals, transactional apply, snapshots, restore, data plane
+- `internal/api` — HTTP handlers
+- `cmd/intelligent-api` — server binary (loopback listen only; refuses a superuser/createdb/createrole/bypassrls DB role)
+- `docs/first-demo.md` — evidence from the run this PR was built on
