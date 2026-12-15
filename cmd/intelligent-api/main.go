@@ -32,7 +32,8 @@ import (
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8787", "address to listen on (loopback only)")
 	dbURL := flag.String("db", os.Getenv("IAPI_DATABASE_URL"), "PostgreSQL URL (or IAPI_DATABASE_URL)")
-	plannerName := flag.String("planner", "mock", "mock | codex (codex is not wired in this demo)")
+	plannerName := flag.String("planner", "mock", "mock | codex (codex = your own signed-in `codex app-server`)")
+	codexBin := flag.String("codex-bin", "codex", "path to the codex CLI used for `app-server` (with -planner codex)")
 	tokenFile := flag.String("token-file", defaultTokenFile(), "where the local admin token is kept (0600)")
 	flag.Parse()
 
@@ -42,9 +43,21 @@ func main() {
 	if *dbURL == "" {
 		log.Fatal("set -db or IAPI_DATABASE_URL")
 	}
-	var p planner.Planner = planner.MockPlanner{}
-	if *plannerName == "codex" {
-		p = planner.CodexPlanner{}
+	var p planner.Planner
+	switch *plannerName {
+	case "mock":
+		p = planner.MockPlanner{}
+	case "codex":
+		ap := &planner.AppServerPlanner{Command: []string{*codexBin, "app-server"}}
+		// Only asks whether a ChatGPT account is signed in; never reads auth files.
+		if err := ap.CheckSignIn(context.Background()); err != nil {
+			log.Printf("warning: %v (requests will fail until you sign in)", err)
+		} else {
+			log.Printf("codex app-server reports a ChatGPT sign-in")
+		}
+		p = ap
+	default:
+		log.Fatalf("unknown -planner %q", *plannerName)
 	}
 	token, err := adminToken(*tokenFile)
 	if err != nil {

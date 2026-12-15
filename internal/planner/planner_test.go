@@ -2,7 +2,6 @@ package planner
 
 import (
 	"context"
-	"errors"
 	"testing"
 )
 
@@ -18,11 +17,5 @@ func TestMockPlanner(t *testing.T) {
 	}
 	if _, err := m.Plan(context.Background(), "please do something clever"); err == nil {
 		t.Fatal("expected unreadable request to fail")
-	}
-}
-
-func TestCodexPlannerIsNotWired(t *testing.T) {
-	if _, err := (CodexPlanner{}).Plan(context.Background(), "create x with a"); !errors.Is(err, ErrNotSignedIn) {
-		t.Fatalf("got %v", err)
 	}
 }

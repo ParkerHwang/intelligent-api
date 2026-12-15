@@ -157,6 +157,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = 404
 	case errors.Is(err, engine.ErrBadInput):
 		code = 400
+	case errors.Is(err, engine.ErrPlannerUnavailable):
+		code = 503
 	case errors.Is(err, engine.ErrNotPending), errors.Is(err, engine.ErrStale), errors.Is(err, engine.ErrNeedsDataLoss):
 		code = 409
 	}

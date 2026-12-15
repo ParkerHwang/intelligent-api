@@ -29,11 +29,12 @@ const (
 )
 
 var (
-	ErrNotFound      = errors.New("not found")
-	ErrNotPending    = errors.New("proposal is not pending")
-	ErrStale         = errors.New("resource changed since this proposal was made; ask again")
-	ErrNeedsDataLoss = errors.New("restore would lose data; confirm with the returned token")
-	ErrBadInput      = errors.New("bad input")
+	ErrNotFound           = errors.New("not found")
+	ErrNotPending         = errors.New("proposal is not pending")
+	ErrStale              = errors.New("resource changed since this proposal was made; ask again")
+	ErrNeedsDataLoss      = errors.New("restore would lose data; confirm with the returned token")
+	ErrBadInput           = errors.New("bad input")
+	ErrPlannerUnavailable = errors.New("planner unavailable; nothing was proposed or applied")
 )
 
 var resourceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
@@ -144,6 +145,9 @@ func (e *Engine) Contracts(ctx context.Context) ([]contract.Contract, error) {
 // the database changes except one row in iapi.proposals.
 func (e *Engine) Propose(ctx context.Context, request string) (*Proposal, error) {
 	intent, err := e.Planner.Plan(ctx, request)
+	if errors.Is(err, planner.ErrNotSignedIn) || errors.Is(err, planner.ErrPlanner) {
+		return nil, fmt.Errorf("%w: %w", ErrPlannerUnavailable, err) // nothing stored
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadInput, err)
 	}

@@ -37,17 +37,46 @@ against its own rules, reuses what already exists, and owns the database.
 |---|---|
 | Contract rules, reuse detection, DDL, snapshots, restore | **Real** Go + PostgreSQL 16, covered by tests |
 | HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback only (`/api` has no auth), admin token for `/v1` |
-| Turning a request into a contract | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
-| Codex app-server via Sign in with ChatGPT | **Not wired**: `-planner codex` always refuses (`ErrNotSignedIn`) |
+| Turning a request into a contract (default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
+| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out*. A real signed-in model call is **not verified yet** (see below) |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
 | Public exposure, tunnels, deploy | **Not built**, on purpose |
 
-What a real ChatGPT sign-in would still need to prove (not verified here):
-that `codex app-server`, started as a child process with the owner's own
-SIWC access token, returns intents in this contract format; that refresh works
-on the server computer; and that this use fits OpenAI's terms for a
-self-hosted runtime the owner controls. Per OpenAI's SIWC docs the sign-in is
-done by the owner on their own machine; this repo never reads or copies tokens.
+### How `-planner codex` works
+
+- It starts `codex app-server` as a child process (JSON-RPC over stdio) and
+  uses whatever sign-in you already made with `codex login`. It never reads,
+  copies or passes a token or auth file; it only asks `account/read` whether
+  a ChatGPT account is signed in, and stops there if not (HTTP 503).
+- The turn runs in an empty temp directory with a read-only sandbox, no
+  approvals, an ephemeral thread and an output JSON Schema, so the model can
+  only return one proposal object: `{action, resource, fields[]}`.
+- Anything else means **no proposal**: signed out or API-key account, the
+  app-server asking the client for approval or input, any tool use (command,
+  file change, MCP, web search), a failed or timed-out turn, a crash, or an
+  answer that is not exactly one schema-valid object (extra keys such as
+  `sql` are rejected). Nothing is stored in that case.
+- A valid answer is stored as a pending proposal only. The Go policy and your
+  apply call still decide whether anything changes.
+
+### Verify a real sign-in on the Mac mini (owner only)
+
+Nothing below copies credentials. Step 3 makes one model call on your plan.
+
+```sh
+codex login status        # expect: Logged in using ChatGPT (else: codex login, Sign in with ChatGPT)
+git fetch origin codex/app-server-planner && git checkout FETCH_HEAD
+# 1. Protocol check against your Codex build, forced signed-out (fresh CODEX_HOME, no model call):
+IAPI_CODEX_BIN="$(command -v codex)" go test -count=1 ./internal/planner -run RealAppServerSignedOut -v
+# 2. All tests that need no database:
+go test -count=1 ./internal/planner ./internal/api ./internal/contract
+# 3. One live proposal with your own sign-in (prints the proposal):
+IAPI_CODEX_BIN="$(command -v codex)" IAPI_CODEX_LIVE=1 go test -count=1 ./internal/planner -run RealAppServerLive -v
+```
+
+If `codex` is not on PATH, point `IAPI_CODEX_BIN` at the Codex binary you
+already use. The full server run (`-planner codex`) also needs PostgreSQL,
+which the Mac mini does not have yet.
 
 ## Run it
 
@@ -69,7 +98,8 @@ IAPI_REQUIRE_DB=1 go test -count=1 -v ./...   # IAPI_REQUIRE_DB=1: DB tests fail
 ## Layout
 
 - `internal/contract` — the interface format and the v1 change policy
-- `internal/planner` — planner seam: `MockPlanner` (mock) and `CodexPlanner` (not wired)
+- `internal/planner` — planner seam: `MockPlanner` (mock) and `AppServerPlanner` (your own `codex app-server`)
+- `internal/fakeappserver` — **test double** for `codex app-server`, used only by tests
 - `internal/engine` — proposals, transactional apply, snapshots, restore, data plane
 - `internal/api` — HTTP handlers
 - `cmd/intelligent-api` — server binary (loopback listen only; refuses a superuser/createdb/createrole/bypassrls DB role)

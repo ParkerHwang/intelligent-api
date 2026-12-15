@@ -44,6 +44,8 @@ jobs:
           CREATE ROLE iapi_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'ci_app_pw';
           CREATE DATABASE iapi_test OWNER iapi_app;
           SQL
+      - name: Official Codex CLI for the signed-out protocol check (no sign-in, no model call)
+        run: npm install -g @openai/codex@0.177.4 && codex --version
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go vet
@@ -54,5 +56,7 @@ jobs:
           IAPI_REQUIRE_DB: "1"
           IAPI_TEST_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_test
         run: |
+          export IAPI_CODEX_BIN="$(command -v codex)"
           go test -count=1 -v ./... 2>&1 | tee test.log
-          ! grep -q -- '--- SKIP' test.log
+          # Only the owner-only live sign-in test may skip in CI.
+          if grep -- '--- SKIP' test.log | grep -v 'TestRealAppServerLive'; then exit 1; fi
