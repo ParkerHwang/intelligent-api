@@ -18,7 +18,21 @@ jobs:
           --health-cmd "pg_isready -U ci_admin" --health-interval 2s
           --health-timeout 5s --health-retries 30
     steps:
-      - uses: actions/checkout@v4
+      # The repo uses SHA-256 objects. actions/checkout makes a SHA-1 clone and
+      # fetches by commit id, which GitHub refuses here, so fetch the ref.
+      - name: Checkout (SHA-256 repo)
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          WANT: ${{ github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --depth=1 "https://github.com/$REPO" "$REF"
+          git checkout -q --detach FETCH_HEAD
+          echo "checked out $(git rev-parse HEAD) from $REF"
+          test "$(git rev-parse HEAD)" = "$WANT"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
