@@ -112,13 +112,19 @@ class LangChainTask:
         return None
 
     def finish(self, ok: bool) -> list[int]:
-        """Ends the task. No new call starts after this; calls already running are waited for,
-        so an approval a running request_apply is still recording is withdrawn too.
-        ok=False withdraws the approvals it asked for (returns their ids)."""
+        """Ends the task. No new call starts after this. ok=False withdraws the approvals it asked
+        for: the ones already known at once (so an owner cannot approve them while we wait), then,
+        after calls already running have ended, any a running request_apply recorded meanwhile.
+        Returns the ids withdrawn."""
         with self._lock:
             self.stopped = self.stopped or "finished"
+            known = list(self.approvals_requested)
+        cancelled = [] if ok else cancel_for_task(self.ledger, self.metrics, known)
+        with self._lock:
             self._idle.wait_for(lambda: self._inflight == 0)
-        cancelled = [] if ok else cancel_for_task(self.ledger, self.metrics, self.approvals_requested)
+            late = [a for a in self.approvals_requested if a not in known]
+        if not ok and late:
+            cancelled += cancel_for_task(self.ledger, self.metrics, late)
         self.audit.write("langchain_task", task=self.task_id, ok=ok, calls=self.calls,
                          approvals=self.approvals_requested, approvals_cancelled=cancelled)
         return cancelled

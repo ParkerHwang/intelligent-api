@@ -137,7 +137,8 @@ limit (30) and a deadline (300 s), a stop when the same failing call repeats,
 one propose at a time per process, an audit line per call, and withdrawing
 the task's approvals when the `with` block raises (or `finish(ok=False)`);
 `finish` lets no new call start and waits for calls already running, so an
-approval still being recorded is withdrawn too.
+approval still being recorded is withdrawn too; approvals already known are
+withdrawn at once, before it waits.
 What it cannot see stays the LangChain runner's job: the model's own retries
 and timeouts, its step count, and whether the run as a whole succeeded. It is
 a tool adapter, tested with `langchain-core` only, not with a LangChain model

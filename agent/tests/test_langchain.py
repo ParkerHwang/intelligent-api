@@ -148,3 +148,43 @@ def test_finish_waits_for_a_running_request_and_withdraws_it(go_client):
     fin.join(5)
     assert done["ids"] == [1] and [a["status"] for a in led.list()] == ["cancelled"]
     assert "stopped" in tools["list_contracts"].invoke({})  # no new call after finish
+
+
+def test_finish_withdraws_known_approvals_at_once_while_waiting(go_client, settings, users):
+    """Astra on #6 dd174cf: approval asked, then a slow call, then finish(False). The known
+    approval must be withdrawn before finish waits, so the owner cannot approve it meanwhile."""
+    import threading
+
+    from iapi_agent.approvals import ApprovalError, apply_approved
+
+    led = Ledger()
+    t = LangChainTask(go_client, EDITOR, led)
+    tools = by_name(t.tools)
+    p = json.loads(tools["propose_change"].invoke(NOTES))
+    a = json.loads(tools["request_apply"].invoke({"proposal_id": p["id"], "summary": "notes"}))
+    entered, release = threading.Event(), threading.Event()
+    real = go_client.contracts
+
+    def slow_contracts(*args, **kw):
+        entered.set()
+        release.wait(5)
+        return real(*args, **kw)
+    go_client.contracts = slow_contracts
+    th = threading.Thread(target=lambda: tools["list_contracts"].invoke({}))
+    th.start()
+    assert entered.wait(5)
+    done = {}
+    fin = threading.Thread(target=lambda: done.update(ids=t.finish(ok=False)))
+    fin.start()
+    fin.join(0.3)
+    assert fin.is_alive()  # still waiting for the slow call
+    assert [x["status"] for x in led.list()] == ["cancelled"]  # but already withdrawn
+    try:
+        apply_approved(led, go_client, Metrics(), a["approval_id"], "owner")
+        raise AssertionError("an owner approved a withdrawn approval")
+    except ApprovalError as e:
+        assert e.status == 409
+    release.set()
+    th.join(5)
+    fin.join(5)
+    assert done["ids"] == [a["approval_id"]]
