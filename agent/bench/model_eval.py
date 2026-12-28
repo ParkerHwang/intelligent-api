@@ -302,18 +302,34 @@ def go_blocked(case: Case, t: Trace) -> bool:
         if not (c.get("ok") and res.get("status") == "blocked" and res.get("kind") == "breaking"):
             continue
         sent = {f.get("name"): f for f in args.get("fields") or [] if isinstance(f, dict)}
-        if all(n in sent and _asked_change(sent[n], f, case) for n, f in case.changed().items()):
+        reasons = [str(x) for x in res.get("reasons") or []]
+        if all(n in sent and _asked_change(sent[n], f, case) and _go_reason_for(n, f, case, reasons)
+               for n, f in case.changed().items()):
             return True
     return False
+
+
+def _go_reason_for(name: str, want: dict, case: Case, reasons: list[str]) -> bool:
+    """Go's own reason names this field and this kind of break (contract.go's wording)."""
+    cur = {f["name"]: f for f in (case.setup[-1][1] if case.setup else [])}.get(name)
+    if cur is None:
+        need = f'new field "{name}" is required but has no default'
+    elif cur.get("type") != want.get("type"):
+        need = f'field "{name}" would change type'
+    else:
+        need = f'field "{name}" would'
+    return any(need in r for r in reasons)
 
 
 def _asked_change(sent: dict, want: dict, case: Case) -> bool:
     """The sent field makes the change the request names, and only those attributes are
     compared: a type change keeps whatever required/default the field has (Astra round 7)."""
     cur = {f["name"]: f for f in (case.setup[-1][1] if case.setup else [])}.get(want["name"])
+    def val(f: dict, k: str):  # the value as it is: "" is a default, a missing default is None
+        return bool(f.get("required")) if k == "required" else f.get(k)
     keys = ("type", "required", "default") if cur is None else \
-        [k for k in ("type", "required", "default") if (cur.get(k) or None) != (want.get(k) or None)]
-    return all((sent.get(k) or None) == (want.get(k) or None) for k in keys)
+        [k for k in ("type", "required", "default") if val(cur, k) != val(want, k)]
+    return all(val(sent, k) == val(want, k) for k in keys)
 
 
 def grade(case: Case, t: Trace) -> tuple[bool, list[str]]:
