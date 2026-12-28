@@ -27,10 +27,12 @@ table = "\n".join(f"| `{k}` | {m[k]} | {mo[k]} |" for k in keys)
 join = lambda dct: ", ".join(f"{k} {v}" for k, v in dct.items())  # noqa: E731
 when = d["run_at_utc"].replace("T", " ").replace("+00:00", "")
 extra = ""
-for r in d["runs"]:
-    if r.get("mcp"):
-        extra = "\n### MCP front door\n\n" + "\n".join(f"- {k}: {v}" for k, v in r["mcp"].items()) + "\n"
-        break
+if d.get("mcp"):
+    x = d["mcp"]
+    extra = (f"\n### MCP front door\n\n`iapi-agent mcp` as a real stdio subprocess, driven by the official MCP "
+             f"client, against a fresh Go server: **{x['met']}/{x['count']} checks met**, {x['tool_calls']} tool calls, "
+             f"p50 {x['call_ms_p50']} ms, max {x['call_ms_max']} ms per call (no model involved: the MCP client is the agent).\n\n"
+             + "\n".join(f"- {k}: {'met' if v else 'NOT met'}" for k, v in x["checks"].items()) + "\n")
 doc = f"""# Agent layer: design and measured results
 
 The Python agent layer lives in [`agent/`](../agent/README.md). This page

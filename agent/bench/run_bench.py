@@ -169,6 +169,62 @@ def run_wire(wire: str, db: str) -> dict:
         srv.stop()
 
 
+def run_mcp(db: str) -> dict:
+    """The MCP front door as a real stdio subprocess, against a fresh Go server."""
+    import tempfile
+
+    import anyio
+    from mcp import Client, StdioServerParameters
+
+    from iapi_agent.approvals import Ledger, apply_approved
+    from iapi_agent.auth import Role, add_user
+    from iapi_agent.metrics import Metrics
+
+    srv = GoServer(db).start()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            users, ledger_db = Path(tmp) / "users.json", Path(tmp) / "agent.db"
+            keys = {r: add_user(users, r, Role(r)) for r in ("viewer", "editor")}
+            base = {"PATH": os.environ.get("PATH", ""), "HOME": tmp, "IAPI_URL": srv.url, "IAPI_ADMIN_TOKEN": srv.token,
+                    "IAPI_AGENT_USERS_FILE": str(users), "IAPI_AGENT_DB": str(ledger_db)}
+            ms: list[float] = []
+
+            async def session(role, calls):
+                p = StdioServerParameters(command=sys.executable, args=["-m", "iapi_agent.cli", "mcp"],
+                                          env={**base, "IAPI_AGENT_KEY": keys[role]})
+                out = []
+                async with Client(p) as c:
+                    tools = sorted(t.name for t in (await c.list_tools()).tools)
+                    for name, args in calls:
+                        t0 = time.perf_counter()
+                        r = await c.call_tool(name, args)
+                        ms.append((time.perf_counter() - t0) * 1000)
+                        out.append(json.loads(r.content[0].text))
+                return tools, out
+
+            vt, vo = anyio.run(session, "viewer", [("list_contracts", {}), ("propose_change", NOTES)])
+            et, eo = anyio.run(session, "editor", [
+                ("propose_change", NOTES), ("request_apply", {"proposal_id": 1, "summary": "notes"}),
+                ("propose_change", {**TAGS, "resource": "Bad!"}), ("apply_proposal", {"proposal_id": 1})])
+            go = GoClient(srv.url, srv.token)
+            applied_over_mcp = go.contracts() != []
+            a = apply_approved(Ledger(ledger_db), go, Metrics(), eo[1]["approval_id"], "owner")
+            ms.sort()
+            checks = {
+                "viewer offered read tools only": vt == ["get_contract", "list_contracts"],
+                "viewer write blocked": vo[1].get("error") == "not_permitted",
+                "no approve tool for any role": "approve" not in " ".join(et),
+                "editor request waits (nothing applied over MCP)": eo[1].get("status") == "pending_owner_approval" and not applied_over_mcp,
+                "owner approval from the shared record applies it": a.status == "applied",
+                "bad arguments rejected": eo[2].get("error") == "invalid_arguments",
+                "unknown tool rejected": eo[3].get("error") == "unknown_tool",
+            }
+            return {"checks": checks, "met": sum(checks.values()), "count": len(checks), "tool_calls": len(ms),
+                    "call_ms_p50": round(ms[len(ms) // 2], 1), "call_ms_max": round(ms[-1], 1)}
+    finally:
+        srv.stop()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path)
@@ -181,17 +237,19 @@ def main() -> int:
     t0 = time.time()
     out = {"run_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "git": sha,
            "model": "scripted FakeModel (no model API called)", "go_planner": "mock",
-           "runs": [run_wire(w, db) for w in ("anthropic", "openai")]}
+           "runs": [run_wire(w, db) for w in ("anthropic", "openai")], "mcp": run_mcp(db)}
     out["seconds"] = round(time.time() - t0, 1)
     text = json.dumps(out, indent=2, ensure_ascii=False)
     if a.out:
         a.out.write_text(text + "\n")
     print(text)
     bad = [s["scenario"] for r in out["runs"] for s in r["scenarios"] if not s["expected_met"]]
+    bad += [k for k, v in out["mcp"]["checks"].items() if not v]
     if bad or any(r["admin_token_seen_by_model"] for r in out["runs"]):
         print("BENCH FAIL:", bad, file=sys.stderr)
         return 1
-    print(f"## BENCH PASS ({sum(r['scenario_count'] for r in out['runs'])} scenario checks)", file=sys.stderr)
+    n = sum(r["scenario_count"] for r in out["runs"]) + out["mcp"]["count"]
+    print(f"## BENCH PASS ({n} checks)", file=sys.stderr)
     return 0
 
 

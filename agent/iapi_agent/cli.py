@@ -1,4 +1,4 @@
-"""iapi-agent serve | add-user NAME ROLE"""
+"""iapi-agent serve | mcp | add-user NAME ROLE"""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ def main(argv: list[str] | None = None) -> int:
     sv = sub.add_parser("serve", help="run the agent HTTP server (loopback only)")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8790)
+    sub.add_parser("mcp", help="serve the tools over MCP on stdio (key from IAPI_AGENT_KEY)")
     au = sub.add_parser("add-user", help="add an agent user; prints its key once")
     au.add_argument("name")
     au.add_argument("role", choices=[r.value for r in Role])
@@ -28,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"added {a.name} ({a.role}) to {path}")
         print(f"key (shown once, keep it private): {key}")
         return 0
+
+    if a.cmd == "mcp":
+        from .mcp_server import main as mcp_main
+        return mcp_main()
 
     if a.host not in LOOPBACK_HOSTS:
         print("refusing to listen on a non-loopback address", file=sys.stderr)

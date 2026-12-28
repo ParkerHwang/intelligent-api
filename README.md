@@ -11,8 +11,9 @@ against its own rules, reuses what already exists, and owns the database.
 
 [`agent/`](agent/README.md) puts a tool-calling agent in front of the Go
 server: FastAPI, the Anthropic Messages API or OpenAI Responses API, four
-tools with role checks and strict argument validation, and an owner's
-approval before the Go server applies anything. Tests and the bench use a
+tools with role checks and strict argument validation, an MCP front door
+for local coding agents, and an owner's approval before the Go server
+applies anything. Tests and the bench use a
 scripted model behind the real SDK clients; measured results are in
 [docs/agent-layer.md](docs/agent-layer.md).
 
