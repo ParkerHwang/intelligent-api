@@ -20,8 +20,8 @@ half done, and an API you extended can be restored to its earlier version.
   exists extends it (v1 to v2, same path, v1 clients keep working); asking
   again for fields it already has changes nothing; breaking changes are refused.
 - **Safe changes.** Each change is one transaction. Extending an API takes a
-  snapshot first, so `restore` can go back to the earlier version; it first
-  tells you what would be lost.
+  snapshot first, so `restore` can go back to the earlier version; if that
+  would lose data, it first tells you what and waits for your confirmation.
 
 ## Quick start
 
@@ -115,9 +115,10 @@ above, or the owner calling the Go admin API (`/v1`) directly.
    - Breaking changes (type change, removal, new required field without a
      default) are blocked by the Go server, whatever the planner says.
    - `restore` puts a resource back to an earlier version from its snapshot.
-     The first call only reports what would be lost (rows written since the
-     snapshot, and values living only in columns the old version lacks) and
-     returns a `confirm_token`. The token is tied to that exact state: any
+     If anything would be lost (rows written since the snapshot, or values
+     living only in columns the old version lacks), the first call only
+     reports it and returns a `confirm_token`, which a second call must send;
+     with nothing to lose, the first call restores at once. The token is tied to that exact state: any
      write in between makes it stale. Restore snapshots the current state
      first, so it can be undone.
    - Apply/Restore take an exclusive per-resource lock; data reads and writes
