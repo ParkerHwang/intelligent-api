@@ -218,17 +218,33 @@ def apply_approved(ledger: Ledger, go: GoClient, metrics: Metrics, aid: int, own
     except (GoError, GoUnavailable, GoBadResponse) as e:
         ledger.transition(aid, "applying", "pending", None, {"note": f"could not read the proposal back: {_why(e)}"})
         raise ApprovalError(503, "could not check the proposal on the Go server; nothing applied, try again")
-    if now.get("status") != "needs_confirmation" or now.get("proposed") != a.change.get("proposed"):
-        ledger.decide(aid, "applying", "failed", owner,
-                      {"error": "the proposal on the server is not the one shown for approval; nothing applied",
-                       "server_status": now.get("status")}, proposal_status=now.get("status", "unknown"))
-        metrics.inc("approvals_apply_failed")
+    if now.get("status") != "needs_confirmation" or not _shown(a, now):
+        _mismatch(ledger, metrics, aid, owner, "applying", now)
         return ledger.get(aid)  # type: ignore[return-value]
     try:
         before = go.state()
     except (GoError, GoUnavailable, GoBadResponse):
         before = None
     return _apply_and_settle(ledger, go, metrics, aid, owner, before, frm="applying")
+
+
+def _shown(a: Approval, now: dict) -> bool:
+    """Go still holds exactly the change the owner was shown when they approved."""
+    return now.get("proposed") == a.change.get("proposed")
+
+
+def _mismatch(ledger, metrics, aid, owner, frm, now) -> None:
+    if ledger.decide(aid, frm, "failed", owner,
+                     {"error": "the proposal on the server is not the one shown for approval; nothing applied",
+                      "server_status": now.get("status")}, proposal_status=now.get("status", "unknown")):
+        metrics.inc("approvals_apply_failed")
+
+
+def _count(metrics, changed: bool, *names: str) -> None:
+    """Only the caller whose decision changed the state counts it, so one apply is counted once."""
+    if changed:
+        for n in names:
+            metrics.inc(n)
 
 
 def _apply_and_settle(ledger, go, metrics, aid, owner, before, *, frm: str) -> Approval:
@@ -240,16 +256,17 @@ def _apply_and_settle(ledger, go, metrics, aid, owner, before, *, frm: str) -> A
             # 409: someone else's apply of the same proposal may have won; 5xx: unclear. Ask Go.
             return _settle_from_server(ledger, go, metrics, aid, owner, f"apply answered {e.status}: {e.message}", before, frm,
                                        may_reapply=False)
-        ledger.decide(aid, frm, "failed", owner, {"error": e.message, "http_status": e.status}, proposal_status="failed")
-        metrics.inc("approvals_apply_failed")
-        _check_unchanged(go, metrics, before)
+        if ledger.decide(aid, frm, "failed", owner, {"error": e.message, "http_status": e.status},
+                         proposal_status="failed"):
+            metrics.inc("approvals_apply_failed")
+            _check_unchanged(go, metrics, before)
         return ledger.get(aid)
     except (GoUnavailable, GoBadResponse) as e:
         # No usable answer: the apply may or may not have run. Ask Go what happened.
         return _settle_from_server(ledger, go, metrics, aid, owner, _why(e), before, frm, may_reapply=False)
-    ledger.decide(aid, frm, "applied", owner, {"version": res["contract"]["version"], "path": res.get("path")},
-                  proposal_status="applied")
-    metrics.inc("approvals_applied")
+    _count(metrics, ledger.decide(aid, frm, "applied", owner, {"version": res["contract"]["version"],
+                                                               "path": res.get("path")}, proposal_status="applied"),
+           "approvals_applied")
     return ledger.get(aid)
 
 
@@ -277,20 +294,23 @@ def _settle_from_server(ledger, go, metrics, aid, owner, why, before, frm, *, ma
         return _unknown(ledger, metrics, aid, owner, frm, f"{why}; the proposal could not be read ({_why(e)})")
     st = now.get("status")
     if st == "applied":
-        ledger.decide(aid, frm, "applied", owner, {"reconciled": True, "note": why,
-                                                   "version": (now.get("proposed") or {}).get("version")},
-                      proposal_status="applied")
-        metrics.inc("approvals_applied")
-        metrics.inc("approvals_reconciled")
+        _count(metrics, ledger.decide(aid, frm, "applied", owner,
+                                      {"reconciled": True, "note": why,
+                                       "version": (now.get("proposed") or {}).get("version")},
+                                      proposal_status="applied"),
+               "approvals_applied", "approvals_reconciled")
         return ledger.get(aid)
     if st in FINAL_FAILED:
-        ledger.decide(aid, frm, "failed", owner, {"error": why, "reconciled": True, "server_status": st},
-                      proposal_status=st)
-        metrics.inc("approvals_apply_failed")
-        metrics.inc("approvals_reconciled")
-        _check_unchanged(go, metrics, before)
+        if ledger.decide(aid, frm, "failed", owner, {"error": why, "reconciled": True, "server_status": st},
+                         proposal_status=st):
+            _count(metrics, True, "approvals_apply_failed", "approvals_reconciled")
+            _check_unchanged(go, metrics, before)
         return ledger.get(aid)
     if st == "needs_confirmation" and may_reapply:
+        # A re-apply is held to the same check as the first apply: only what the owner saw.
+        if not _shown(a, now):
+            _mismatch(ledger, metrics, aid, owner, frm, now)
+            return ledger.get(aid)
         metrics.inc("approvals_reapplied")
         return _apply_and_settle(ledger, go, metrics, aid, owner, before, frm=frm)
     return _unknown(ledger, metrics, aid, owner, frm, f"{why}; the server still shows status {st!r}")
@@ -298,8 +318,7 @@ def _settle_from_server(ledger, go, metrics, aid, owner, why, before, frm, *, ma
 
 def _unknown(ledger, metrics, aid, owner, frm, note) -> Approval:
     if frm != "unknown":
-        ledger.transition(aid, frm, "unknown", owner, {"note": note})
-        metrics.inc("approvals_unknown")
+        _count(metrics, ledger.transition(aid, frm, "unknown", owner, {"note": note}), "approvals_unknown")
     else:
         ledger.transition(aid, "unknown", "unknown", owner, {"note": note})
     return ledger.get(aid)

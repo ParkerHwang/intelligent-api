@@ -197,3 +197,33 @@ def test_status_read_during_a_running_apply_is_not_taken_as_failed(settings, go_
     assert fake_go.applies == 1
     final = [x for x in c.get("/agent/approvals", headers=auth("owner")).json() if x["id"] == aid][0]
     assert final["status"] == "applied"
+    # One real apply is counted once, though two callers saw it succeed (Astra round 4).
+    assert c.get("/agent/metrics", headers=auth("owner")).json()["approvals_applied"] == 1
+
+
+def test_reconcile_does_not_reapply_a_changed_proposal(settings, go_client, fake_go, users):
+    """Astra round 4: a re-apply is held to the same check as the first apply."""
+    c, _ = app_client(settings, go_client, users, CREATE)
+    aid = requested(c)
+    fake_go.fail = {"apply_empty_200"}
+    assert c.post(f"/agent/approvals/{aid}/approve", headers=auth("owner")).json()["status"] == "unknown"
+    fake_go.fail = set()
+    applies = fake_go.applies
+    fake_go.proposals[1]["proposed"]["fields"].append({"name": "sneaky", "type": "text"})
+    r = c.post(f"/agent/approvals/{aid}/reconcile", headers=auth("owner")).json()
+    assert r["status"] == "failed" and "not the one shown" in r["result"]["error"]
+    assert fake_go.applies == applies and "sneaky" not in str(fake_go.contracts)
+
+
+def test_reconcile_before_the_first_check_still_checks(settings, go_client, fake_go, users):
+    """Astra round 4: approve claims the approval (applying) before it compares the content,
+    so a reconcile can come in between. That reconcile must compare too."""
+    c, _ = app_client(settings, go_client, users, CREATE)
+    aid = requested(c)
+    ledger = c.app.state.ledger
+    assert ledger.transition(aid, "pending", "applying", "owner")  # approve has claimed it, not yet checked
+    fake_go.proposals[1]["proposed"]["fields"].append({"name": "sneaky", "type": "text"})
+    r = c.post(f"/agent/approvals/{aid}/reconcile", headers=auth("owner")).json()
+    assert r["status"] == "failed" and fake_go.applies == 0
+    m = c.get("/agent/metrics", headers=auth("owner")).json()
+    assert m["approvals_apply_failed"] == 1 and m.get("approvals_reapplied", 0) == 0
