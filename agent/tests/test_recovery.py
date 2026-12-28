@@ -227,3 +227,13 @@ def test_reconcile_before_the_first_check_still_checks(settings, go_client, fake
     assert r["status"] == "failed" and fake_go.applies == 0
     m = c.get("/agent/metrics", headers=auth("owner")).json()
     assert m["approvals_apply_failed"] == 1 and m.get("approvals_reapplied", 0) == 0
+
+
+def test_record_without_a_content_hash_is_never_applied_and_says_what_to_do(settings, go_client, fake_go, users):
+    """An approval written by a version before content hashes fails safely, with a next step."""
+    c, _ = app_client(settings, go_client, users, CREATE)
+    aid = requested(c)
+    led = c.app.state.ledger
+    led._exec("UPDATE approvals SET change=json_remove(change, '$.content_sha256') WHERE id=?", (aid,))
+    a = c.post(f"/agent/approvals/{aid}/approve", headers=auth("owner")).json()
+    assert a["status"] == "failed" and "Make a new proposal" in a["result"]["error"] and fake_go.applies == 0

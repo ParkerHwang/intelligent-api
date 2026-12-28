@@ -286,10 +286,12 @@ def _settle(ledger, go, metrics, aid, owner, why, before, *, may_apply: bool) ->
         return ledger.get(aid)
     if st == "needs_confirmation":
         if not _shown(a, now):
-            _count(metrics, ledger.decide(
-                aid, UNDECIDED, "failed", owner,
-                {"error": "the proposal on the server is not the one shown for approval; nothing applied",
-                 "server_status": st}, proposal_status=st), "approvals_apply_failed")
+            error = ("the proposal on the server is not the one shown for approval; nothing applied"
+                     if a.change.get("content_sha256") else
+                     "this approval was recorded by an older iapi-agent without a content hash, so it cannot be "
+                     "applied safely; nothing applied. Make a new proposal and ask for approval again")
+            _count(metrics, ledger.decide(aid, UNDECIDED, "failed", owner, {"error": error, "server_status": st},
+                                          proposal_status=st), "approvals_apply_failed")
             return ledger.get(aid)
         if may_apply:
             if why != "approved":
