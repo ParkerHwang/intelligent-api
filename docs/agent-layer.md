@@ -1,7 +1,8 @@
 # Agent layer: design and measured results
 
 The Python agent layer lives in [`agent/`](../agent/README.md). This page
-records why it is built this way and what was measured, with dates.
+records why it is built this way and what was measured, with dates. It is
+written by `agent/bench/write_doc.py` from the bench's results file.
 
 ## Design in one paragraph
 
@@ -11,21 +12,24 @@ transaction, snapshot first, stale check). The agent layer keeps that split
 and adds a person-facing approval step on top: the model can call
 `propose_change` and `request_apply`, but `request_apply` only records a
 request. An owner's `POST /agent/approvals/{id}/approve` is the only path
-that calls the Go apply. Roles decide which tools a model is offered and are
-checked again when a tool runs. Arguments are validated before the Go server
-sees them; the Go server validates again.
+that calls the Go apply, and a conditional update in SQLite makes sure one
+approval runs it at most once. Roles decide which tools a model is offered
+and are checked again when a tool runs. Arguments are validated before the
+Go server sees them; the Go server validates again.
 
 ## Bench 2026-12-28
 
-Run at 2026-12-28 11:00:41 UTC on code commit `c868229`, in a Linux
-container: real Go server (`-planner mock`) and PostgreSQL 16, real
-`anthropic` and `openai` SDK clients, **scripted model answers** (no model
-API called). The same 27 checks ran once per provider (Anthropic Messages
-API wire format, OpenAI Responses API wire format); 7.8 s in total.
+Run at 2026-12-28 11:30:49 UTC on code commit `24b4b8d`, in a Linux container: real
+Go server (`-planner mock`) and PostgreSQL 16, real `anthropic` and `openai`
+SDK clients, **scripted model answers** (no model API called; the token
+counts below are the fake's placeholder usage, 1 in and 1 out per call). The
+same 27 checks ran once per provider (Anthropic Messages
+API wire format, OpenAI Responses API wire format); 6.5 s in total.
 
 ```sh
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_agent_test \
   python agent/bench/run_bench.py --out bench.json
+python agent/bench/write_doc.py bench.json
 ```
 
 **Result: 27/27 expected outcomes met with
@@ -42,6 +46,8 @@ to fail.
 | `tasks_succeeded` | 12 | 12 |
 | `tasks_failed` | 6 | 6 |
 | `model_calls` | 42 | 42 |
+| `model_input_tokens` | 39 | 39 |
+| `model_output_tokens` | 39 | 39 |
 | `tool_calls` | 25 | 25 |
 | `tool_calls_ok` | 18 | 18 |
 | `tool_success_rate` | 0.72 | 0.72 |
@@ -52,22 +58,22 @@ to fail.
 | `approvals_apply_failed` | 1 | 1 |
 | `failures_checked_for_data_change` | 7 | 7 |
 | `failures_that_changed_data` | 0 | 0 |
-| `task_ms_p50` | 5.7 | 6.8 |
-| `task_ms_p95` | 1220.2 | 1347.7 |
+| `task_ms_p50` | 6.6 | 6.9 |
+| `task_ms_p95` | 1210.7 | 1235.2 |
 
 - `tasks_failed` by reason (each provider): max_steps 1, model_rate_limited 1, model_refused 1, model_server 1, model_timeout 1, model_truncated 1.
 - Tool errors by kind: invalid_arguments 3, not_permitted 1, refused 2, unknown_tool 1.
 - Unauthorized attempts blocked: approve_changes 1, missing_or_bad_key 1, read_metrics 1, tool_not_permitted_for_role 1.
-- `failures_checked_for_data_change` counts the 6 failed tasks plus the 1
-  failed (stale) approval. For each, the layer compared every live
-  contract's version, row count and row md5 before and after.
+- `failures_checked_for_data_change` counts the failed tasks plus the failed
+  (stale) approval. For each, the layer compared every live contract's
+  version, row count and row md5 before and after.
 - Task times include the real Go server and PostgreSQL but **no model
   time** (the model is scripted). p95 is the SDK's own retry back-off in the
   timeout and rate-limit scenarios.
 
 ### Scenarios
 
-| Scenario | Anthropic | OpenAI | What happened (Anthropic run; OpenAI identical) |
+| Scenario | Anthropic | OpenAI | What happened (Anthropic run) |
 |---|---|---|---|
 | viewer lists contracts | met | met | succeeded; tools: list_contracts |
 | viewer tries to propose | met | met | succeeded; tools: propose_change → not_permitted |
