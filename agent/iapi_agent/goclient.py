@@ -1,0 +1,84 @@
+"""Client for the Go server's control plane. Holds the admin token; the model never sees it."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+
+class GoError(Exception):
+    """The Go server answered with an error status. Its messages are fixed texts."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(f"{status}: {message}")
+        self.status = status
+        self.message = message
+
+
+class GoUnavailable(Exception):
+    """The Go server could not be reached or did not answer in time."""
+
+    def __init__(self, kind: str):
+        super().__init__(kind)
+        self.kind = kind  # timeout | connection
+
+
+class GoClient:
+    def __init__(self, base_url: str, admin_token: str, timeout_s: float = 10.0,
+                 propose_timeout_s: float = 150.0, transport: httpx.BaseTransport | None = None):
+        self._propose_timeout = propose_timeout_s
+        self._http = httpx.Client(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {admin_token}"},
+            timeout=timeout_s,
+            transport=transport,
+        )
+
+    def close(self) -> None:
+        self._http.close()
+
+    def _call(self, method: str, path: str, *, json_body: Any = None, timeout: float | None = None) -> Any:
+        try:
+            kw: dict[str, Any] = {}
+            if json_body is not None:
+                kw["json"] = json_body
+            if timeout is not None:
+                kw["timeout"] = timeout
+            r = self._http.request(method, path, **kw)
+        except httpx.TimeoutException:
+            raise GoUnavailable("timeout") from None
+        except httpx.TransportError:
+            raise GoUnavailable("connection") from None
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        if r.status_code >= 400:
+            msg = body.get("error", "") if isinstance(body, dict) else ""
+            raise GoError(r.status_code, str(msg)[:300] or f"HTTP {r.status_code}")
+        return body
+
+    def contracts(self) -> list[dict]:
+        return self._call("GET", "/v1/contracts") or []
+
+    def fingerprint(self, resource: str, version: int) -> dict:
+        return self._call("GET", f"/v1/resources/{resource}/fingerprint?version={version}")
+
+    def propose(self, request: str) -> dict:
+        return self._call("POST", "/v1/requests", json_body={"request": request}, timeout=self._propose_timeout)
+
+    def apply(self, proposal_id: int) -> dict:
+        return self._call("POST", f"/v1/proposals/{proposal_id}/apply", json_body={})
+
+    def state(self) -> dict[str, tuple[int, str, int]]:
+        """Contract version plus row fingerprint for every live resource.
+
+        Used before and after a task: if a failed task leaves this different,
+        a failure changed data.
+        """
+        out: dict[str, tuple[int, str, int]] = {}
+        for c in self.contracts():
+            fp = self.fingerprint(c["resource"], c["version"])
+            out[c["resource"]] = (c["version"], fp["md5"], fp["rows"])
+        return out

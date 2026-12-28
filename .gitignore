@@ -1,2 +1,6 @@
 .iapi-pg/
 /intelligent-api
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/

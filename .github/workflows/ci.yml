@@ -43,6 +43,7 @@ jobs:
           psql -h 127.0.0.1 -U ci_admin -d postgres -v ON_ERROR_STOP=1 <<'SQL'
           CREATE ROLE iapi_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'ci_app_pw';
           CREATE DATABASE iapi_test OWNER iapi_app;
+          CREATE DATABASE iapi_agent_test OWNER iapi_app;
           SQL
       - name: Official Codex CLI for the signed-out protocol check (no sign-in, no model call)
         run: npm install -g @openai/codex@0.177.4 && codex --version
@@ -71,3 +72,21 @@ jobs:
       - name: No trailing whitespace in docs and scripts
         run: |
           if grep -rnE '[[:space:]]+$' README.md docs scripts; then exit 1; fi
+          if grep -rnE '[[:space:]]+$' --include='*.md' --include='*.py' --include='*.toml' agent; then exit 1; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Agent layer install (Python)
+        run: python -m pip install -e 'agent[test]'
+      - name: Agent layer tests (model APIs mocked; real Go server + PostgreSQL for integration)
+        env:
+          IAPI_REQUIRE_DB: "1"
+          IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
+        run: |
+          cd agent
+          python -m pytest -v -rs 2>&1 | tee pytest.log
+          if grep -E ' SKIPPED|^SKIPPED' pytest.log; then echo 'no agent test may skip in CI'; exit 1; fi
+      - name: Agent layer bench (scripted model, real Go server + PostgreSQL)
+        env:
+          IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
+        run: python agent/bench/run_bench.py --out agent-bench.json

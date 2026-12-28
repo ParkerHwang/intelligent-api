@@ -1,0 +1,30 @@
+[project]
+name = "iapi-agent"
+version = "0.1.0"
+description = "Python agent layer for intelligent-api: FastAPI, tool calling against the Go server, permission and approval checks"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+  "fastapi>=0.169,<1",
+  "uvicorn>=0.58,<1",
+  "httpx>=0.29,<1",
+  "pydantic>=2.14,<3",
+  "anthropic>=2.25,<3",
+  "openai>=3.76,<4",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=9.2,<10"]
+
+[project.scripts]
+iapi-agent = "iapi_agent.cli:main"
+
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["iapi_agent", "iapi_agent.providers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
