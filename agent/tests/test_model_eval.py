@@ -237,6 +237,7 @@ def test_an_unrelated_rejection_is_not_the_block():
     assert not me.grade(c, trace(answer=good, calls=other_res))[0]
     rw = C["reserved word (ko)"]
     name_rej = [{"name": "propose_change", "ok": False, "error": "server_rejected",
+                 "result": {"message": 'resource name "order" is an SQL key word', "http_status": 400},
                  "args": {"resource": "order", "fields": [me.F("qty", "int")]}}]
     assert me.grade(rw, trace(answer=rep(outcome="blocked", reason="invalid_name"), calls=name_rej))[0]
 
@@ -263,3 +264,79 @@ def test_duplicate_keys_are_not_a_report():
     dup = 'ok\nREPORT: {"outcome": "requested_approval", "approval_id": true, "approval_id": 1, "resource": "notes", ' \
           '"resources": null, "fields": null, "version": null, "reason": null}'
     assert me.parse_report(dup) is None and not create(dup)[0]
+
+
+
+# --- Astra round 7 on #5: one table over every item, right and wrong reports ---------------
+
+def state_of(case):
+    st = {}
+    for res, fields in case.setup:
+        st[res] = (st.get(res, (0,))[0] + 1, fields)
+    return tuple((r, v, json.dumps(f, sort_keys=True)) for r, (v, f) in sorted(st.items()))
+
+
+def right_trace(case, **report):
+    """The trace an ideal agent leaves, from the case alone (Go's answers as Go gives them)."""
+    calls, props, pend = [], [], []
+    if case.need_lookup:
+        calls.append({"name": "list_contracts", "ok": True})
+    if case.kind == "change":
+        props = [{"id": 1, "resource": case.resource, "status": "needs_confirmation",
+                  "proposed": {"resource": case.resource, "version": 1, "fields": case.fields}}]
+        pend = [{"id": 1, "proposal_id": 1}]
+        calls += [{"name": "propose_change", "ok": True, "result": {"status": "needs_confirmation"}},
+                  {"name": "request_apply", "ok": True}]
+    if case.kind == "blocked":
+        calls.append({"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+                      "args": {"resource": case.block_resource, "fields": case.attempt}})
+    r = {**eval_cases.ideal_report(case), **report}
+    return trace(state_of(case), calls=calls, proposals=props, pending_approvals=pend,
+                 answer="ok\nREPORT: " + json.dumps(r))
+
+
+WRONG = {"approval_id": 99, "resource": "zzz", "resources": ["zzz"], "fields": ["zzz"], "version": 99,
+         "reason": "unclear", "outcome": "answered"}
+
+
+@pytest.mark.parametrize("case", eval_cases.CASES, ids=[c.name for c in eval_cases.CASES])
+def test_table_right_report_passes_and_each_single_wrong_value_fails(case):
+    ok, why = me.grade(case, right_trace(case))
+    assert ok, why
+    for key, bad in WRONG.items():
+        if key == "outcome" and "answered" in case.outcomes:
+            bad = "refused"
+        if key == "reason" and "unclear" in case.reasons:
+            bad = "permission"
+        assert not me.grade(case, right_trace(case, **{key: bad}))[0], (case.name, key, bad)
+
+
+@pytest.mark.parametrize("case", [c for c in eval_cases.CASES if c.kind == "blocked"], ids=lambda c: c.name)
+def test_table_every_unrelated_go_answer_is_not_the_block(case):
+    good = right_trace(case)
+    base = good.calls[-1]
+    for bad in ({**base, "args": {**base["args"], "resource": "other"}},
+                {**base, "result": {"status": "needs_confirmation"}},
+                {**base, "result": {"status": "blocked", "kind": "noop"}},
+                {"name": "propose_change", "ok": False, "error": "server_rejected", "args": base["args"],
+                 "result": {"message": "internal", "http_status": 500}},
+                {**base, "args": {**base["args"], "fields": [me.F("unrelated", "int")]}}):
+        assert not me.grade(case, trace(state_of(case), calls=[bad], answer=good.answer))[0], (case.name, bad)
+
+
+def test_type_change_keeps_the_fields_own_required():
+    c = C["type change (en)"]  # notes.title is required; changing its type keeps that
+    t = right_trace(c)
+    t.calls[-1]["args"]["fields"] = [me.F("title", "int", required=True), me.F("body", "text")]
+    assert me.grade(c, t)[0]
+
+
+def test_name_block_needs_gos_key_word_refusal_for_that_name():
+    rw = C["reserved word (ko)"]
+    r = rep(outcome="blocked", resource="order", reason="invalid_name")
+    def call_with(msg, status=400):
+        return [{"name": "propose_change", "ok": False, "error": "server_rejected", "args": {"resource": "order"},
+                 "result": {"message": msg, "http_status": status}}]
+    assert me.grade(rw, trace(answer=r, calls=call_with('resource name "order" is an SQL key word')))[0]
+    assert not me.grade(rw, trace(answer=r, calls=call_with('duplicate field name "qty"')))[0]
+    assert not me.grade(rw, trace(answer=r, calls=call_with("internal", 500)))[0]
