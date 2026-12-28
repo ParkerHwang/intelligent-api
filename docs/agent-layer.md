@@ -19,12 +19,12 @@ Go server sees them; the Go server validates again.
 
 ## Bench 2026-12-28
 
-Run at 2026-12-28 11:30:49 UTC on code commit `24b4b8d`, in a Linux container: real
+Run at 2026-12-28 11:46:13 UTC on code commit `01db442`, in a Linux container: real
 Go server (`-planner mock`) and PostgreSQL 16, real `anthropic` and `openai`
 SDK clients, **scripted model answers** (no model API called; the token
 counts below are the fake's placeholder usage, 1 in and 1 out per call). The
 same 27 checks ran once per provider (Anthropic Messages
-API wire format, OpenAI Responses API wire format); 6.5 s in total.
+API wire format, OpenAI Responses API wire format); 6.3 s in total.
 
 ```sh
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_agent_test \
@@ -58,8 +58,8 @@ to fail.
 | `approvals_apply_failed` | 1 | 1 |
 | `failures_checked_for_data_change` | 7 | 7 |
 | `failures_that_changed_data` | 0 | 0 |
-| `task_ms_p50` | 6.6 | 6.9 |
-| `task_ms_p95` | 1210.7 | 1235.2 |
+| `task_ms_p50` | 6.4 | 7.6 |
+| `task_ms_p95` | 1212.1 | 1259.3 |
 
 - `tasks_failed` by reason (each provider): max_steps 1, model_rate_limited 1, model_refused 1, model_server 1, model_timeout 1, model_truncated 1.
 - Tool errors by kind: invalid_arguments 3, not_permitted 1, refused 2, unknown_tool 1.
@@ -67,9 +67,16 @@ to fail.
 - `failures_checked_for_data_change` counts the failed tasks plus the failed
   (stale) approval. For each, the layer compared every live contract's
   version, row count and row md5 before and after.
+- `tasks_succeeded` means the conversation ended normally, not that a goal
+  was reached; the scenario checks above are what grade outcomes here.
+- The data check compares the whole server's state, so an unrelated write
+  at the same time would count as a change (nothing else writes in the bench).
 - Task times include the real Go server and PostgreSQL but **no model
   time** (the model is scripted). p95 is the SDK's own retry back-off in the
-  timeout and rate-limit scenarios.
+  timeout and rate-limit scenarios, not a performance figure.
+- The scripted model is strict: after tool calls it answers 400 unless the
+  next request carries a result for every call id, and the proposal ids it
+  uses come from the results the agent sent back (`Ref`), not from the script.
 
 ### Scenarios
 
