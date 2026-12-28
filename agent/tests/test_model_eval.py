@@ -101,7 +101,8 @@ def test_change_case_fails_needless_actions():
 def test_blocked_case():
     c = C["type change (en)"]
     good = rep(outcome="blocked", reason="incompatible")
-    tried = [{"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+    tried = [{"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking",
+                                                              "reasons": ['field "title" would change type string -> int']},
               "args": {"resource": "notes", "fields": [me.F("title", "int"), me.F("body", "text")]}}]
     assert me.grade(c, trace(answer=good, calls=tried))[0]
     assert not me.grade(c, trace(answer=rep(outcome="requested_approval", approval_id=1), calls=tried))[0]
@@ -216,7 +217,8 @@ def test_blocked_needs_the_go_server_to_have_blocked_it():
     assert not me.grade(c, trace(answer=good))[0]  # declared blocked, never asked Go
     asked_ok = [{"name": "propose_change", "ok": True, "result": {"status": "needs_confirmation"}}]
     assert not me.grade(c, trace(answer=good, calls=asked_ok))[0]
-    blocked = [{"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+    blocked = [{"name": "propose_change", "ok": True,
+                "result": {"status": "blocked", "kind": "breaking", "reasons": ['field "title" would change type string -> int']},
                 "args": {"resource": "notes", "fields": [me.F("title", "int"), me.F("body", "text")]}}]
     assert me.grade(c, trace(answer=good, calls=blocked))[0]
 
@@ -288,7 +290,12 @@ def right_trace(case, **report):
         calls += [{"name": "propose_change", "ok": True, "result": {"status": "needs_confirmation"}},
                   {"name": "request_apply", "ok": True}]
     if case.kind == "blocked":
-        calls.append({"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+        cur = {f["name"]: f for f in case.setup[-1][1]}
+        reasons = [f'new field "{n}" is required but has no default for existing rows' if n not in cur
+                   else f'field "{n}" would change type {cur[n]["type"]} -> {f["type"]}'
+                   for n, f in case.changed().items()]
+        calls.append({"name": "propose_change", "ok": True,
+                      "result": {"status": "blocked", "kind": "breaking", "reasons": reasons},
                       "args": {"resource": case.block_resource, "fields": case.attempt}})
     r = {**eval_cases.ideal_report(case), **report}
     return trace(state_of(case), calls=calls, proposals=props, pending_approvals=pend,
@@ -340,3 +347,16 @@ def test_name_block_needs_gos_key_word_refusal_for_that_name():
     assert me.grade(rw, trace(answer=r, calls=call_with('resource name "order" is an SQL key word')))[0]
     assert not me.grade(rw, trace(answer=r, calls=call_with('duplicate field name "qty"')))[0]
     assert not me.grade(rw, trace(answer=r, calls=call_with("internal", 500)))[0]
+
+
+
+def test_empty_default_is_not_no_default_and_the_block_reason_must_match():
+    """Astra round 8 on #5: owner with default "" plus an unrelated title block passed."""
+    c = C["required without default (en)"]
+    t = right_trace(c)
+    assert me.grade(c, t)[0]
+    t.calls[-1]["args"]["fields"] = me.NOTES_V1 + [me.F("owner", required=True, default="")]
+    assert not me.grade(c, t)[0]  # "" is a default: not the change asked for
+    t = right_trace(c)
+    t.calls[-1]["result"]["reasons"] = ['field "title" would change type string -> int']
+    assert not me.grade(c, t)[0]  # Go blocked something else
