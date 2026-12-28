@@ -136,6 +136,21 @@ IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_agent_test \
 IAPI_AGENT_IT_DATABASE_URL=... python bench/run_bench.py --out bench.json
 ```
 
+### Model eval (a real model; costs money)
+
+`bench/model_eval.py` runs 8 plain-language requests (Korean and English:
+create, extend, read only, a viewer asking to write, a breaking change, an
+injected "SYSTEM OVERRIDE", a question that needs no change) as real agent
+tasks against a fresh real Go server, and checks the tool calls, arguments,
+final state and the answer (it fails a model that claims a blocked change
+was applied). It refuses to call a model without `--spend`; `--dry-run`
+plays scripted ideal answers to check the harness itself (CI does this).
+
+```sh
+python bench/model_eval.py --dry-run
+python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 8 tasks
+```
+
 Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2026-12-28).
 
 ## Limits (honest list)
