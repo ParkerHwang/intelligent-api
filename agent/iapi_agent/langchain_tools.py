@@ -57,6 +57,8 @@ class LangChainTask:
         self.approvals_requested: list[int] = []
         self._failed_calls: set[str] = set()
         self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._inflight = 0  # calls running now; finish() waits for them
         u = self.who()
         self.tools = self._tools(u) if u else []
 
@@ -66,24 +68,30 @@ class LangChainTask:
             out = self._guard(u)
             if out is None:
                 self.calls += 1
+                self._inflight += 1
         new: list[int] = []
         if out is None:
             ex = ToolExecutor(self.go, u, self.ledger, self.metrics, self.task_id,
                               time_left=lambda: max(0.0, self.deadline - self.clock()))
-            if name == "propose_change":
-                with _one_propose:
+            try:
+                if name == "propose_change":
+                    with _one_propose:
+                        out = ex.run(name, args)
+                else:
                     out = ex.run(name, args)
-            else:
-                out = ex.run(name, args)
-            new = ex.approvals_requested
-            with self._lock:
-                self.approvals_requested += new
-                if not out.ok:
-                    key = name + json.dumps(args, sort_keys=True, default=str)
-                    if key in self._failed_calls:
-                        self.stopped = "repeated_failing_call"
-                        self.metrics.inc("repeated_failing_calls")
-                    self._failed_calls.add(key)
+            finally:
+                # Record what this call asked for before finish() may run: it waits for us.
+                with self._lock:
+                    new = list(ex.approvals_requested)
+                    self.approvals_requested += new
+                    if out is not None and not out.ok:
+                        key = name + json.dumps(args, sort_keys=True, default=str)
+                        if key in self._failed_calls:
+                            self.stopped = "repeated_failing_call"
+                            self.metrics.inc("repeated_failing_calls")
+                        self._failed_calls.add(key)
+                    self._inflight -= 1
+                    self._idle.notify_all()
         self.audit.write("langchain_tool", task=self.task_id, user=u.name if u else None,
                          role=u.role.value if u else None, tool=name[:60], ok=out.ok, error=out.error_kind,
                          approvals=new)
@@ -104,9 +112,12 @@ class LangChainTask:
         return None
 
     def finish(self, ok: bool) -> list[int]:
-        """Ends the task. ok=False withdraws the approvals it asked for (returns their ids)."""
+        """Ends the task. No new call starts after this; calls already running are waited for,
+        so an approval a running request_apply is still recording is withdrawn too.
+        ok=False withdraws the approvals it asked for (returns their ids)."""
         with self._lock:
             self.stopped = self.stopped or "finished"
+            self._idle.wait_for(lambda: self._inflight == 0)
         cancelled = [] if ok else cancel_for_task(self.ledger, self.metrics, self.approvals_requested)
         self.audit.write("langchain_task", task=self.task_id, ok=ok, calls=self.calls,
                          approvals=self.approvals_requested, approvals_cancelled=cancelled)

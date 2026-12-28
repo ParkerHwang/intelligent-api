@@ -102,7 +102,8 @@ def test_a_failed_task_withdraws_its_approvals(go_client):
 
 
 def test_owner_approves_a_langchain_request_on_the_http_server(tmp_path, settings, go_client, fake_go, users):
-    """Same SQLite file and the same scope (the Go URL) as the HTTP server."""
+    """Same SQLite file and the same scope (the Go URL) as the HTTP server. Go here is the
+    FAKE server from conftest.py, not the real one."""
     db = str(tmp_path / "agent.db")
     with langchain_task(go_client, EDITOR, Ledger(db, scope=settings.go_url)) as t:
         tools = by_name(t.tools)
@@ -114,3 +115,36 @@ def test_owner_approves_a_langchain_request_on_the_http_server(tmp_path, setting
     assert [x["id"] for x in shown] == [a["approval_id"]] and shown[0]["task_id"] == t.task_id
     r = c.post(f"/agent/approvals/{a['approval_id']}/approve", headers=auth("owner")).json()
     assert r["status"] == "applied" and fake_go.applies == 1
+
+
+def test_finish_waits_for_a_running_request_and_withdraws_it(go_client):
+    """Astra on #6 4404b85: a request_apply still recording its approval when the task fails
+    must not leave that approval pending. finish() waits for running calls first."""
+    import threading
+
+    led = Ledger()
+    t = LangChainTask(go_client, EDITOR, led)
+    tools = by_name(t.tools)
+    p = json.loads(tools["propose_change"].invoke(NOTES))
+    entered, release = threading.Event(), threading.Event()
+    real_request = led.request
+
+    def slow_request(*a, **kw):
+        res = real_request(*a, **kw)  # the approval row exists now ...
+        entered.set()
+        release.wait(5)               # ... but the task has not recorded its id yet
+        return res
+    led.request = slow_request
+    th = threading.Thread(target=lambda: tools["request_apply"].invoke({"proposal_id": p["id"], "summary": "notes"}))
+    th.start()
+    assert entered.wait(5)
+    done = {}
+    fin = threading.Thread(target=lambda: done.update(ids=t.finish(ok=False)))
+    fin.start()
+    fin.join(0.3)
+    assert fin.is_alive()  # finish waits for the running call
+    release.set()
+    th.join(5)
+    fin.join(5)
+    assert done["ids"] == [1] and [a["status"] for a in led.list()] == ["cancelled"]
+    assert "stopped" in tools["list_contracts"].invoke({})  # no new call after finish
