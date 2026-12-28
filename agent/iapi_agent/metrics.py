@@ -41,6 +41,8 @@ class Metrics:
             "tasks_failed": c.get("tasks_failed", 0),
             "task_failures_by_reason": {k[len("task_failed:"):]: v for k, v in sorted(c.items()) if k.startswith("task_failed:")},
             "model_calls": c.get("model_calls", 0),
+            "model_input_tokens": c.get("model_input_tokens", 0),
+            "model_output_tokens": c.get("model_output_tokens", 0),
             "model_errors_by_kind": {k[len("model_error:"):]: v for k, v in sorted(c.items()) if k.startswith("model_error:")},
             "tool_calls": tool_total,
             "tool_calls_ok": tool_ok,

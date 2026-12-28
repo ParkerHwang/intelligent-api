@@ -40,7 +40,8 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | `request_apply` only accepts a proposal this user made through the agent, with status `needs_confirmation`; blocked, noop or foreign proposals are refused | `tools.py` `_request_apply` |
 | Arguments are validated strictly (names `^[a-z][a-z0-9_]{0,39}$`, 5 field types, ≤40 fields, no unknown keys, no `,` `=` or line breaks in defaults, no type coercion) **before** the Go server is called; the Go server validates again | `tools.py` |
 | Model turns that end in refusal, truncation or a schema failure run **none** of their tool calls | `loop.py` |
-| Bounds: SDK timeout and retries per model call, `max_steps` per task, a task deadline, ≤8 tool calls per turn, Go call timeouts (longer for propose, which may run the Go planner) | `config.py`, `loop.py` |
+| Bounds: SDK retries per model call, each HTTP attempt capped by the task's remaining time, `max_steps` per task, a task deadline, ≤8 tool calls per turn, Go call timeouts (longer for propose, which may run the Go planner) | `config.py`, `loop.py` |
+| One approval runs the Go apply at most once: pending → applying is a single conditional UPDATE in SQLite, and only one open approval can exist per proposal (unique index) | `approvals.py` |
 | After every failed task (and every failed approval) the layer re-reads each live contract's version plus its row count and md5 from the Go server and compares with the state before; the result is in the task answer and in metrics | `loop.py`, `approvals.py` |
 | The Go admin token stays in the Go client. Tests check it never appears in any request body sent to a model | `goclient.py`, tests |
 | Agent keys are stored as SHA-256 only (file mode 0600); the audit log (JSON lines) holds no keys, tokens or message text | `auth.py`, `audit.py` |
@@ -82,7 +83,7 @@ Settings (env): `IAPI_URL`, `IAPI_ADMIN_TOKEN` / `IAPI_TOKEN_FILE`,
 `IAPI_AGENT_GO_TIMEOUT` (10s), `IAPI_AGENT_PROPOSE_TIMEOUT` (150s),
 `IAPI_AGENT_TASK_DEADLINE` (300s), `IAPI_AGENT_MAX_STEPS` (8),
 `IAPI_AGENT_RATE_LIMIT` (10 tasks/min/user), `IAPI_AGENT_USERS_FILE`,
-`IAPI_AGENT_AUDIT_LOG`.
+`IAPI_AGENT_AUDIT_LOG`, `IAPI_AGENT_DB`.
 
 ## Endpoints
 
@@ -95,7 +96,8 @@ Settings (env): `IAPI_URL`, `IAPI_ADMIN_TOKEN` / `IAPI_TOKEN_FILE`,
 | `GET /agent/metrics` | owner | counters below |
 | `GET /healthz` | anyone | provider and model name |
 
-Metrics: tasks (succeeded, failed by reason), model calls and errors by kind,
+Metrics: tasks (succeeded, failed by reason), model calls, input and output
+tokens, model errors by kind,
 tool calls, tool success rate, tool errors by kind, unauthorized attempts
 blocked (by kind), rate-limited requests, approvals (requested, applied,
 rejected, failed), failures checked for data change and how many changed
@@ -114,10 +116,12 @@ Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2
 
 ## Limits (honest list)
 
-- Approvals and the proposal ledger are **in memory**: a restart forgets
-  pending approvals (the Go server still has the proposals; nothing is lost
-  or applied).
-- One process; the rate limit is per process.
+- Approvals and the agent's proposal record are in SQLite
+  (`IAPI_AGENT_DB`, default `~/.intelligent-api/agent.db`, mode 0600), so a
+  restart keeps them. If the process dies between "applying" and the Go
+  answer, that approval stays `applying`; the Go server's own record shows
+  whether the proposal was applied.
+- The rate limit and metrics are per process.
 - No real model run yet; prompt quality with a real model is untested.
 - No streaming; each task answers when it is done.
 - The open Dec 16 question (a 503 from the Go server's Codex planner on the

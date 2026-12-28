@@ -49,13 +49,15 @@ class AnthropicConversation:
                        "strict": True} for t in tools]
         self.messages: list[dict] = [{"role": "user", "content": user_message}]
 
-    def step(self) -> Turn:
+    def step(self, timeout_s: float | None = None) -> Turn:
         kw: dict[str, Any] = {"model": self.p.model, "max_tokens": self.p.max_tokens, "system": self.system,
                               "messages": self.messages}
         if self.tools:
             kw["tools"] = self.tools
         if self.p.effort:
             kw["output_config"] = {"effort": self.p.effort}
+        if timeout_s is not None:
+            kw["timeout"] = timeout_s
         try:
             if self.p.fallbacks:
                 # On a policy decline the API re-runs the request on a fallback model in the same call.
@@ -67,12 +69,14 @@ class AnthropicConversation:
         # Send the content back unchanged (thinking and fallback blocks included).
         self.messages.append({"role": "assistant", "content": r.content})
         text = "".join(getattr(b, "text", "") for b in r.content if b.type == "text")
+        usage = {"input_tokens": getattr(r.usage, "input_tokens", 0) or 0,
+                 "output_tokens": getattr(r.usage, "output_tokens", 0) or 0}
         if r.stop_reason == "tool_use":
             calls = [ToolCall(b.id, b.name, b.input) for b in r.content if b.type == "tool_use"]
-            return Turn(TOOL_CALLS, text, calls)
+            return Turn(TOOL_CALLS, text, calls, **usage)
         end = {"end_turn": DONE, "stop_sequence": DONE, "refusal": REFUSED, "max_tokens": TRUNCATED,
                "schema_enforcement_failed": SCHEMA_FAILED}.get(r.stop_reason or "", UNEXPECTED)
-        return Turn(end, text)
+        return Turn(end, text, **usage)
 
     def add_tool_results(self, results: list[ToolResult]) -> None:
         # All results of one turn go back in one user message.

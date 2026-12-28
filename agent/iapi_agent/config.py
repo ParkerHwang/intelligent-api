@@ -52,6 +52,9 @@ class Settings:
     rate_limit_per_minute: int = 10
     users_file: Path = field(default_factory=lambda: Path.home() / ".intelligent-api" / "agent-users.json")
     audit_log: Path | None = None
+    # Approvals and the agent's proposal record. ":memory:" for library use and tests;
+    # from_env uses a file so the HTTP server and the MCP server share it.
+    ledger_path: str = ":memory:"
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
@@ -85,4 +88,5 @@ class Settings:
             rate_limit_per_minute=int(num("IAPI_AGENT_RATE_LIMIT", 10)),
             users_file=Path(env.get("IAPI_AGENT_USERS_FILE") or Path.home() / ".intelligent-api" / "agent-users.json"),
             audit_log=Path(audit) if audit else None,
+            ledger_path=env.get("IAPI_AGENT_DB") or str(Path.home() / ".intelligent-api" / "agent.db"),
         )

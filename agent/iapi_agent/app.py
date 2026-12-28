@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .approvals import ApprovalError, Ledger, apply_approved
+from .approvals import ApprovalError, Ledger, apply_approved, reject as reject_approval
 from .audit import Audit
 from .auth import Role, User, UserStore
 from .config import Settings
@@ -40,14 +40,15 @@ def build_provider(s: Settings) -> Provider:
 
 
 def create_app(settings: Settings, *, provider: Provider | None = None, go: GoClient | None = None,
-               users: UserStore | None = None, clock=None) -> FastAPI:
+               users: UserStore | None = None, ledger: Ledger | None = None, clock=None) -> FastAPI:
     import time
     clock = clock or time.monotonic
     app = FastAPI(title="intelligent-api agent", version="0.1.0")
     go = go or GoClient(settings.go_url, settings.admin_token, settings.go_timeout_s, settings.propose_timeout_s)
     provider = provider or build_provider(settings)
     users = users or UserStore.load(settings.users_file)
-    metrics, audit, ledger = Metrics(), Audit(settings.audit_log), Ledger()
+    metrics, audit = Metrics(), Audit(settings.audit_log)
+    ledger = ledger or Ledger(settings.ledger_path)
     limiter = RateLimiter(settings.rate_limit_per_minute, clock=clock)
     runner = AgentRunner(settings, provider, go, ledger, metrics, audit, clock=clock)
     app.state.metrics, app.state.audit, app.state.ledger, app.state.runner = metrics, audit, ledger, runner
@@ -106,10 +107,8 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
             raise HTTPException(404, "no such approval")
         if user.role != Role.owner and a.requested_by != user.name:
             need(user, Role.owner, "reject_others_requests", f"/agent/approvals/{aid}/reject")
-        if a.status != "pending":
-            raise HTTPException(409, f"approval is already {a.status}")
-        ledger.decide(aid, "rejected", user.name, {})
-        metrics.inc("approvals_rejected")
+        if not reject_approval(ledger, metrics, aid, user.name):
+            raise HTTPException(409, f"approval is already {ledger.get(aid).status}")
         audit.write("approval_decided", approval=aid, by=user.name, status="rejected")
         return {"id": aid, "status": "rejected"}
 

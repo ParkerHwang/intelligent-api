@@ -46,12 +46,14 @@ class OpenAIConversation:
                        "parameters": t["schema"], "strict": True} for t in tools]
         self.items: list[Any] = [{"role": "user", "content": user_message}]
 
-    def step(self) -> Turn:
+    def step(self, timeout_s: float | None = None) -> Turn:
         kw: dict[str, Any] = {"model": self.p.model, "instructions": self.system, "input": self.items}
         if self.tools:
             kw["tools"] = self.tools
         if self.p.effort:
             kw["reasoning"] = {"effort": self.p.effort}
+        if timeout_s is not None:
+            kw["timeout"] = timeout_s
         try:
             r = self.p.client.responses.create(**kw)
         except openai.APIError as e:
@@ -62,16 +64,18 @@ class OpenAIConversation:
         refused = any(getattr(c, "type", "") == "refusal"
                       for i in r.output if i.type == "message" for c in (i.content or []))
         text = r.output_text or ""
+        u = {"input_tokens": getattr(r.usage, "input_tokens", 0) or 0,
+             "output_tokens": getattr(r.usage, "output_tokens", 0) or 0} if r.usage else {}
         if r.status == "incomplete":
             reason = getattr(r.incomplete_details, "reason", None)
-            return Turn(REFUSED if reason == "content_filter" else TRUNCATED, text)
+            return Turn(REFUSED if reason == "content_filter" else TRUNCATED, text, **u)
         if refused:
-            return Turn(REFUSED, text)
+            return Turn(REFUSED, text, **u)
         if calls:
-            return Turn(TOOL_CALLS, text, calls)
+            return Turn(TOOL_CALLS, text, calls, **u)
         if r.status == "completed":
-            return Turn(DONE, text)
-        return Turn(UNEXPECTED, text)
+            return Turn(DONE, text, **u)
+        return Turn(UNEXPECTED, text, **u)
 
     def add_tool_results(self, results: list[ToolResult]) -> None:
         for res in results:

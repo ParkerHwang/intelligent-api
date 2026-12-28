@@ -46,6 +46,8 @@ class TaskResult:
     answer: str = ""
     failure: str | None = None
     model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
     tool_calls: list[ToolLog] = field(default_factory=list)
     approvals_requested: list[int] = field(default_factory=list)
     data_unchanged_after_failure: bool | None = None
@@ -95,17 +97,23 @@ class AgentRunner:
         ex = ToolExecutor(self.go, user, self.ledger, self.metrics, res.task_id)
         res.approvals_requested = ex.approvals_requested  # same list, filled as the loop runs
         for _ in range(self.s.max_steps):
-            if self.clock() - t0 > self.s.task_deadline_s:
+            remaining = self.s.task_deadline_s - (self.clock() - t0)
+            if remaining <= 0:
                 res.failure = "deadline"
                 return
             self.metrics.inc("model_calls")
             res.model_calls += 1
             try:
-                turn = conv.step()
+                # Each HTTP attempt is bounded by what is left of the task's time.
+                turn = conv.step(timeout_s=min(self.s.model_timeout_s, remaining))
             except ModelError as e:
                 self.metrics.inc(f"model_error:{e.kind}")
                 res.failure = f"model_{e.kind}"
                 return
+            res.input_tokens += turn.input_tokens
+            res.output_tokens += turn.output_tokens
+            self.metrics.inc("model_input_tokens", turn.input_tokens)
+            self.metrics.inc("model_output_tokens", turn.output_tokens)
             if turn.end == DONE:
                 res.status, res.answer = "succeeded", turn.text
                 return

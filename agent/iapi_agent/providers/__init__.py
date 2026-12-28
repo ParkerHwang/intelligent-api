@@ -46,10 +46,14 @@ class Turn:
     end: str
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 class Conversation(Protocol):
-    def step(self) -> Turn: ...
+    def step(self, timeout_s: float | None = None) -> Turn:
+        """One model call. timeout_s bounds each HTTP attempt (the task's remaining time)."""
+        ...
     def add_tool_results(self, results: list[ToolResult]) -> None: ...
 
 

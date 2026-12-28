@@ -196,9 +196,8 @@ class ToolExecutor:
         if t.status != "needs_confirmation":
             self.metrics.inc("apply_request_refused")
             return _err("refused", f"proposal {t.proposal_id} has status {t.status!r} and cannot be applied; nothing was done")
-        existing = self.ledger.open_approval_for(t.proposal_id)
-        appr = existing or self.ledger.request(t, self.user.name, a.summary)
-        if existing is None:
+        appr, created = self.ledger.request(t, self.user.name, a.summary)
+        if created:
             self.metrics.inc("approvals_requested")
             self.approvals_requested.append(appr.id)
         return ToolOutcome(True, json.dumps({

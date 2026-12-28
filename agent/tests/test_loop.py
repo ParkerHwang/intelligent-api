@@ -105,3 +105,35 @@ def test_unknown_tool_from_model(settings, go_client, wire):
     fm = FakeModel([call("apply_proposal", {"proposal_id": 1}), say("I can't apply directly.")])
     r, _ = runner(settings, go_client, fm, wire)
     assert r.run(EDITOR, "apply 1").tool_calls[0].error == "unknown_tool"
+
+
+def test_deadline_bounds_each_model_call(settings, go_client, wire):
+    from dataclasses import replace
+    t = [0.0]
+    fm = FakeModel([call("list_contracts", {}), call("list_contracts", {}), say("x")])
+    s = replace(settings, task_deadline_s=10, model_timeout_s=60)
+    r = AgentRunner(s, make_provider(wire, fm), go_client, Ledger(), Metrics(), Audit(None), clock=lambda: t[0])
+    seen = []
+    orig = r.provider.start
+
+    def start(*a, **k):
+        conv = orig(*a, **k)
+        step = conv.step
+
+        def timed(timeout_s=None):
+            seen.append(timeout_s)
+            t[0] += 6  # each turn "takes" 6 s
+            return step(timeout_s=timeout_s)
+        conv.step = timed
+        return conv
+    r.provider.start = start
+    res = r.run(EDITOR, "x")
+    assert seen == [10, 4] and res.failure == "deadline"
+
+
+def test_token_usage_is_counted(settings, go_client, wire):
+    fm = FakeModel([call("list_contracts", {}), say("none")])
+    r, m = runner(settings, go_client, fm, wire)
+    res = r.run(EDITOR, "x")
+    assert (res.input_tokens, res.output_tokens) == (2, 2)
+    assert m.snapshot()["model_input_tokens"] == 2
