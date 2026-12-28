@@ -59,6 +59,7 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | Part | Status |
 |---|---|
 | FastAPI app, roles, rate limit, approvals, metrics, audit log | **Real**, tested |
+| MCP front door (`iapi-agent mcp`) | **Real**, tested in-process and as a stdio subprocess with the official MCP client |
 | Tool executor and argument validation | **Real**, tested |
 | Go server + PostgreSQL in integration tests and the bench | **Real** (Go side runs its `mock` planner) |
 | `anthropic` / `openai` SDK clients (request building, parsing, retries, timeouts) | **Real SDK code**, pointed at a **scripted test double** (`iapi_agent/fakemodel.py`) through an HTTP transport |
@@ -91,6 +92,33 @@ Settings (env): `IAPI_URL`, `IAPI_ADMIN_TOKEN` / `IAPI_TOKEN_FILE`,
 `IAPI_AGENT_TASK_DEADLINE` (300s), `IAPI_AGENT_MAX_STEPS` (8),
 `IAPI_AGENT_RATE_LIMIT` (10 tasks/min/user), `IAPI_AGENT_USERS_FILE`,
 `IAPI_AGENT_AUDIT_LOG`, `IAPI_AGENT_DB`.
+
+## MCP front door
+
+`iapi-agent mcp` serves the same four tools over MCP (stdio) to an MCP
+client, such as a local coding agent. There the client is the model, so no
+model API is called. The key in `IAPI_AGENT_KEY` decides the role, and every
+call goes through the same executor (role check, strict validation, Go
+server). A change requested over MCP lands in the same SQLite approval
+record and waits for an owner's `POST /agent/approvals/{id}/approve` on the
+HTTP server. There is **no approve tool over MCP, for any role**: approving
+stays a person's step. The key is checked again on every call (a removed key
+or a changed role takes effect at once), tool calls are limited per key
+(`IAPI_AGENT_MCP_RATE_LIMIT`, 30 a minute, per process), and only one
+`propose_change` runs at a time per process. Structured proposals (`POST /v1/proposals`) do not call
+the Go planner, so no model is called over MCP.
+
+```sh
+iapi-agent add-user codex editor        # key for the coding agent
+```
+
+Client config (the usual `mcpServers` shape; adapt to your client):
+
+```json
+{"mcpServers": {"intelligent-api": {
+  "command": "iapi-agent", "args": ["mcp"],
+  "env": {"IAPI_AGENT_KEY": "<the codex key>"}}}}
+```
 
 ## Endpoints
 

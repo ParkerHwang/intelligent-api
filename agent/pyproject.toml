@@ -11,6 +11,7 @@ dependencies = [
   "pydantic>=2.14,<3",
   "anthropic>=2.25,<3",
   "openai>=3.76,<4",
+  "mcp>=2.4,<3",
 ]
 
 [project.optional-dependencies]

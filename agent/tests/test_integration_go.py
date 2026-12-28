@@ -85,6 +85,48 @@ def test_real_server_flow(go_server, users, wire):
     assert go_server.token not in fm.raw_bodies()
 
 
+def test_mcp_over_stdio_against_real_server(go_server, tmp_path):
+    """Launches `iapi-agent mcp` as a real subprocess and talks to it over stdio."""
+    import json
+    import sys
+
+    import anyio
+    from mcp import Client, StdioServerParameters
+
+    from iapi_agent.auth import Role, add_user
+
+    users, db = tmp_path / "users.json", tmp_path / "agent.db"
+    key = add_user(users, "codex", Role.editor)
+    owner_key = add_user(users, "parker", Role.owner)
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "IAPI_URL": go_server.url,
+           "IAPI_ADMIN_TOKEN": go_server.token, "IAPI_AGENT_KEY": key, "IAPI_AGENT_USERS_FILE": str(users),
+           "IAPI_AGENT_DB": str(db)}
+    params = StdioServerParameters(command=sys.executable, args=["-m", "iapi_agent.cli", "mcp"], env=env)
+
+    async def flow():
+        async with Client(params) as c:
+            names = sorted(t.name for t in (await c.list_tools()).tools)
+            p = json.loads((await c.call_tool("propose_change", NOTES)).content[0].text)
+            a = json.loads((await c.call_tool("request_apply", {"proposal_id": p["id"], "summary": "notes"})).content[0].text)
+            return names, p, a
+    names, p, a = anyio.run(flow)
+    assert names == ["get_contract", "list_contracts", "propose_change", "request_apply"]
+    assert p["status"] == "needs_confirmation" and a["status"] == "pending_owner_approval"
+    go = GoClient(go_server.url, go_server.token)
+    assert go.contracts() == []  # nothing applied over MCP
+
+    # The owner approves over the HTTP server (real key check), from the same record.
+    from iapi_agent.auth import UserStore
+    settings = Settings(go_url=go_server.url, admin_token=go_server.token, ledger_path=str(db))
+    c = TestClient(create_app(settings, provider=make_provider("anthropic", FakeModel([])), go=go,
+                              users=UserStore.load(users)))
+    shown = c.get("/agent/approvals", headers={"Authorization": f"Bearer {owner_key}"}).json()
+    assert shown[0]["requested_by"] == "codex" and shown[0]["change"]["kind"] == "create"
+    assert c.post(f"/agent/approvals/{a['approval_id']}/approve", headers={"Authorization": f"Bearer {key}"}).status_code == 403
+    r = c.post(f"/agent/approvals/{a['approval_id']}/approve", headers={"Authorization": f"Bearer {owner_key}"}).json()
+    assert r["status"] == "applied" and [x["resource"] for x in go.contracts()] == ["notes"]
+
+
 def test_real_go_serializes_two_applies_of_one_proposal(go_server):
     """What reconcile relies on: a second apply of the same proposal can never apply twice."""
     import threading
