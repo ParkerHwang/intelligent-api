@@ -188,3 +188,17 @@ def test_finish_withdraws_known_approvals_at_once_while_waiting(go_client, setti
     th.join(5)
     fin.join(5)
     assert done["ids"] == [a["approval_id"]]
+
+
+def test_odd_arguments_from_a_direct_call_never_block_finish(go_client):
+    """Astra on #6: mixed int and str keys made the failure note raise, leaving a call counted
+    as running, so finish() waited forever."""
+    import threading
+
+    t = LangChainTask(go_client, EDITOR, Ledger())
+    out = t.run("propose_change", {1: "x", "resource": "notes"})
+    assert not out.ok
+    fin = threading.Thread(target=lambda: t.finish(ok=False))
+    fin.start()
+    fin.join(2)
+    assert not fin.is_alive() and t._inflight == 0

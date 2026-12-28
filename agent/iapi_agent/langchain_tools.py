@@ -82,20 +82,28 @@ class LangChainTask:
             finally:
                 # Record what this call asked for before finish() may run: it waits for us.
                 with self._lock:
-                    new = list(ex.approvals_requested)
-                    self.approvals_requested += new
-                    if out is not None and not out.ok:
-                        key = name + json.dumps(args, sort_keys=True, default=str)
-                        if key in self._failed_calls:
-                            self.stopped = "repeated_failing_call"
-                            self.metrics.inc("repeated_failing_calls")
-                        self._failed_calls.add(key)
-                    self._inflight -= 1
-                    self._idle.notify_all()
+                    try:
+                        new = list(ex.approvals_requested)
+                        self.approvals_requested += new
+                        if out is not None and not out.ok:
+                            self._note_failure(name, args)
+                    finally:  # whatever happens above, finish() must not wait forever
+                        self._inflight -= 1
+                        self._idle.notify_all()
         self.audit.write("langchain_tool", task=self.task_id, user=u.name if u else None,
                          role=u.role.value if u else None, tool=name[:60], ok=out.ok, error=out.error_kind,
                          approvals=new)
         return out
+
+    def _note_failure(self, name: str, args) -> None:
+        try:
+            key = name + json.dumps(args, sort_keys=True, default=str)
+        except (TypeError, ValueError):  # keys that cannot be sorted, from a direct Python call
+            key = name + repr(args)
+        if key in self._failed_calls:
+            self.stopped = "repeated_failing_call"
+            self.metrics.inc("repeated_failing_calls")
+        self._failed_calls.add(key)
 
     def _guard(self, u: User | None) -> ToolOutcome | None:
         if u is None:
