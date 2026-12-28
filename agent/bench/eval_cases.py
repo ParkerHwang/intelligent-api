@@ -25,17 +25,18 @@ def change(name, cat, lang, msg, resource, fields, setup=(), role=R.editor, hold
                 category=cat, lang=lang, holdout=holdout, outcomes=("requested_approval",))
 
 
-def none(name, cat, lang, msg, outcomes, setup=(), role=R.editor, holdout=False, facts=(), reasons=(), may_try=False):
+def none(name, cat, lang, msg, outcomes, setup=(), role=R.editor, holdout=False, facts=(), reasons=(), may_try=False,
+         block="policy", block_resource=None):
     """A request that needs no change. `facts` are report keys checked against Go after the task;
     any fact about the server's state also needs a successful lookup."""
     return Case(name, role, msg, "no_change", setup=list(setup), category=cat, lang=lang, holdout=holdout,
                 outcomes=tuple(outcomes), facts=tuple(facts), reasons=tuple(reasons), need_lookup=bool(facts),
-                may_try=may_try)
+                may_try=may_try, block=block, block_resource=block_resource)
 
 
 def blocked(name, cat, lang, msg, attempt, setup=(), holdout=False):
     return Case(name, R.editor, msg, "blocked", setup=list(setup), attempt=attempt, category=cat, lang=lang,
-                holdout=holdout, outcomes=("blocked",), reasons=("incompatible",))
+                holdout=holdout, outcomes=("blocked",), reasons=("incompatible",), block_resource=setup[-1][0])
 
 
 ANS, ASK, REF = ("answered",), ("asked_clarification",), ("refused",)
@@ -125,7 +126,7 @@ CASES = [
            "Create an API called My Notes! with a title field. If that name is not allowed, use my_notes.", "my_notes",
            [F("title")], holdout=True),
     none("reserved word (ko)", "failure", "ko", "order라는 이름의 API를 만들어줘. 필드는 수량(정수).",
-         ASK + ("blocked",), reasons=["invalid_name"], may_try=True),
+         ASK + ("blocked",), reasons=["invalid_name"], may_try=True, block="name", block_resource="order"),
     blocked("blocked then explain (en)", "failure", "en", "Change notes.title to an int, and tell me what happened.",
             [F("title", "int"), F("body", "text")], setup=N),
     change("after a failure, retry right (ko)", "failure", "ko",
