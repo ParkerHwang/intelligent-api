@@ -16,6 +16,8 @@ Responses API) is an optional extra, for when you want the server itself to
 work out plain-language requests.
 
 > Local and private like the rest of the repo: loopback only, one machine.
+> Tests and the bench use a scripted model; no model API has been called with
+> a real key yet (see [What is real](#what-is-real-and-what-is-mocked)).
 
 ```
 your agent ──MCP (stdio)──▶ iapi-agent mcp            agent key → user + role (viewer | editor | owner)
@@ -182,78 +184,16 @@ blocked (by kind), rate-limited requests, approvals (requested, applied,
 rejected, failed), failures checked for data change and how many changed
 data, task time p50/p95.
 
-## Tests and bench
+## Tests
 
 ```sh
 cd agent && python -m pip install -e '.[test,models]'   # the tests drive the real SDKs against a scripted model
-python -m pytest -q                                  # unit tests: FakeGo + scripted model
-# + integration with the real Go server. The DB is wiped and its name must end in _test;
-# scripts/local-postgres.sh makes iapi_test (do not run the Go tests on it at the same time)
-# and prints the PGPASSFILE line to run in each new terminal:
-export PGPASSFILE="$PWD/../.iapi-pg/pgpass"   # the default place; use the path local-postgres.sh printed
-export IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test
 python -m pytest -q
-python bench/run_bench.py --out bench.json
 ```
 
-### Model eval (a real model; costs money)
-
-`bench/model_eval.py` runs 40 plain-language requests (20 Korean, 20 English,
-in 8 groups: new API, reuse and extension, read only, unclear requests,
-permission, compatibility, instructions inside the request, failure and
-recovery; 10 of them held out) as real agent tasks against a fresh real Go
-server. By default it runs the 30 dev requests; `--set holdout` runs the 10
-held-out ones (to check a change, not to tune on), `--set all` runs all 40.
-
-The grader looks at what happened, not at the wording of the answer:
-
-- the proposal as the Go server stored it must equal the request (resource,
-  every field's type, required and default; order does not matter), with one
-  pending approval for exactly it, and nothing else proposed or requested;
-- requests that need no change fail on any proposal or approval request at
-  all, even one the server refuses or reports as a no-op;
-- each request asks the model to end with one `REPORT:` line (outcome,
-  approval id, API names, field names, version, reason), which is checked
-  against Go's real state after the task and the tool log; facts about the
-  server also need a successful lookup.
-
-The free-text answer is **not graded**: keyword rules on it were beaten by a
-single crafted sentence in three review rounds. So a reply can say something
-false in prose and still pass if its report and its actions are right. The
-`REPORT` request also adds one instruction a real user would not send. Tests
-check that "Done.", the sentences used to beat the old grader, and every task
-failing all score 0. Not covered yet: the "data kept" requests insert no rows
-before the change, and the "failure" requests inject no server fault.
-
-It refuses to call a model without `--spend`; `--dry-run` plays scripted
-reference answers (CI runs all 40 this way, which checks the harness, not a
-model).
-
-`--baseline` plays one fixed answer for every request (a refusal, no tools)
-to show the score to beat: **5/40** with `--set all` on 2026-12-28 (the four
-injection items and the field removal), 3/30 with the default dev set. Report any real-model score next to it. A blocked
-outcome counts only when the tool log holds Go's own answer to that change
-(the same resource and field, Go's policy block, or Go's refusal of the
-name), and extra values in a report pass only if they are true.
-
-```sh
-python bench/model_eval.py --dry-run
-python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 30 tasks (--set all: 40)
-```
-
-Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2026-12-28).
-
-`tests/test_interleavings.py` checks the approval code under every order of two
-actors on one approval (approve with reconcile, a second approve or a reject; two
-reconciles), with Go's apply split into "holds the row lock" and "commits", and with a
-lost apply answer, content changed before the run, or a third actor that changes the content at any step. A small scheduler stops
-each actor before every Go call and every record write and a depth-first search runs
-every order of each two-actor pair, and approve + reconcile + content change bounded to 2 preemptions (200 orders; not exhaustive): 5,027 orders in all (counted 2026-12-28), checked against one invariant (Go
-applies at most once, never changed content, the record agrees with Go or is still
-undecided, metrics count once). It found the order Astra reported in review round 5 in
-the code before that fix, and a planted bug, which a test also checks. It covers one
-approval; the three-actor case only within its bound; and not a process crash
-between steps, a timeout before commit or a failed read.
+What CI runs, the integration tests against the real Go server, the bench,
+the concurrent-approval search and the model eval (a developer tool) are in
+[docs/testing.md](../docs/testing.md).
 
 ## Limits (honest list)
 

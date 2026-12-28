@@ -1,7 +1,7 @@
 """Every interleaving of two actors on one approval, checked against one invariant.
 
-Astra's rounds 3 to 5 each found one more ordering of approve and reconcile that settled an
-approval wrongly. Instead of a test per ordering, this file runs the real code under a small
+Orderings of approve and reconcile can settle an approval wrongly, and each one found
+by hand used to get its own test. Instead of a test per ordering, this file runs the real code under a small
 scheduler: each actor stops before every call to the Go server and before every write to
 the approval record, and the scheduler picks who goes next. A depth-first search runs every
 possible order (stateless model checking, as in CHESS or Loom), with Go's apply split into
@@ -162,7 +162,7 @@ class SteppedLedger(Ledger):
 
 
 def tamper(ledger, go, metrics, aid):
-    """Someone changes the stored content (no public API does this today; Astra round 6)."""
+    """Someone changes the stored content (no public API does this today)."""
     g = go.go  # the actor's one step point ("start") is where the change happens
     prop = g.proposals[1]
     prop["proposed"] = {**prop["proposed"], "fields": prop["proposed"]["fields"] + [{"name": "sneaky", "type": "text"}]}
@@ -297,7 +297,7 @@ def test_every_order_keeps_record_and_go_in_agreement(actors, kw):
 
 
 def test_the_searcher_finds_a_planted_bug(monkeypatch):
-    """The search must be able to fail: plant round 5's bug (settle 'applied' on Go as failed)
+    """The search must be able to fail: plant a known bug (settle 'applied' on Go as failed)
     and expect it to be found."""
     import iapi_agent.approvals as ap
     real = ap._settle

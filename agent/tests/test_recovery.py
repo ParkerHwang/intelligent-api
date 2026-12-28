@@ -1,4 +1,4 @@
-"""Astra round 1 findings, each as a test: lost or odd apply answers, stale approvals,
+"""Recovery cases, each as a test: lost or odd apply answers, stale approvals,
 the owner's view, half-done tasks, repeated failing calls, late answers, the strict fake."""
 
 from dataclasses import replace
@@ -172,7 +172,7 @@ def test_the_fake_fails_on_a_ref_to_a_result_never_sent(settings, go_client, wir
 
 
 def test_status_read_during_a_running_apply_is_not_taken_as_failed(settings, go_client, fake_go, users):
-    """Astra round 3: Go changes the status only when its apply commits, so a read in between
+    """Go changes the status only when its apply commits, so a read in between
     says needs_confirmation. That must stay undecided; reconcile against the still-running
     approve must end applied, with one apply."""
     import threading
@@ -197,12 +197,12 @@ def test_status_read_during_a_running_apply_is_not_taken_as_failed(settings, go_
     assert fake_go.applies == 1
     final = [x for x in c.get("/agent/approvals", headers=auth("owner")).json() if x["id"] == aid][0]
     assert final["status"] == "applied"
-    # One real apply is counted once, though two callers saw it succeed (Astra round 4).
+    # One real apply is counted once, though two callers saw it succeed.
     assert c.get("/agent/metrics", headers=auth("owner")).json()["approvals_applied"] == 1
 
 
 def test_reconcile_does_not_reapply_a_changed_proposal(settings, go_client, fake_go, users):
-    """Astra round 4: a re-apply is held to the same check as the first apply."""
+    """A re-apply is held to the same check as the first apply."""
     c, _ = app_client(settings, go_client, users, CREATE)
     aid = requested(c)
     fake_go.fail = {"apply_empty_200"}
@@ -216,7 +216,7 @@ def test_reconcile_does_not_reapply_a_changed_proposal(settings, go_client, fake
 
 
 def test_reconcile_before_the_first_check_still_checks(settings, go_client, fake_go, users):
-    """Astra round 4: approve claims the approval (applying) before it compares the content,
+    """Approve claims the approval (applying) before it compares the content,
     so a reconcile can come in between. That reconcile must compare too."""
     c, _ = app_client(settings, go_client, users, CREATE)
     aid = requested(c)

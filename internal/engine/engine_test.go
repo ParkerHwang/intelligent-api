@@ -235,8 +235,8 @@ func setupNotesV2(t *testing.T, e *Engine) {
 	}
 }
 
-// Krispy review (1): a change that lives only in a column the target version
-// does not have must still count as data the restore would lose.
+// A change that lives only in a column the target version does not have must
+// still count as data the restore would lose.
 func TestRestoreCountsValuesInDroppedColumns(t *testing.T) {
 	e := newTestEngine(t)
 	ctx := context.Background()
@@ -268,8 +268,7 @@ func TestRestoreCountsValuesInDroppedColumns(t *testing.T) {
 	}
 }
 
-// Krispy review (1): a write between the check and the confirmation
-// invalidates the token, so the caller has to look again.
+// A write between the check and the confirmation invalidates the token, so the caller has to look again.
 func TestConfirmTokenGoesStaleAfterWrite(t *testing.T) {
 	e := newTestEngine(t)
 	ctx := context.Background()
@@ -291,7 +290,7 @@ func TestConfirmTokenGoesStaleAfterWrite(t *testing.T) {
 	}
 }
 
-// Krispy review (1): data writes wait while a schema change holds the lock,
+// Data writes wait while a schema change holds the lock,
 // and read the contract only after it is released.
 func TestWritesWaitForSchemaChangeLock(t *testing.T) {
 	e := newTestEngine(t)
@@ -338,7 +337,7 @@ func TestWritesWaitForSchemaChangeLock(t *testing.T) {
 	}
 }
 
-// Astra review (round 1): fields given as JSON keep their exact defaults;
+// Fields given as JSON keep their exact defaults;
 // the text path would turn "tea and coffee" into a second field.
 func TestProposeFieldsKeepsDefaultsExactly(t *testing.T) {
 	e := newTestEngine(t)
@@ -389,7 +388,7 @@ func TestProposeFieldsKeepsDefaultsExactly(t *testing.T) {
 }
 
 // An approver applies only the content it approved: Apply compares the hash inside the
-// proposal's row lock, on the content read under that lock (Astra review round 6).
+// proposal's row lock, on the content read under that lock.
 func TestApplyCheckedRefusesChangedContent(t *testing.T) {
 	e := newTestEngine(t)
 	ctx := context.Background()

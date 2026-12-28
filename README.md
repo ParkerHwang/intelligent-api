@@ -1,42 +1,104 @@
 # intelligent-api
 
-A personal backend server you run on your own computer (Mac mini or a VM).
-Your local Codex, or an AI agent, asks it for backend APIs. The hard part is
-that the requester is a model: so the server only **proposes** each API
-change, and the data is **kept safe when a request fails halfway or two
-requests race** (each change is one transaction; changing an existing API
-snapshots it first). Through the Python agent layer, a **person approves**
-each change before it is applied, an approval applies at most once, and only
-the exact content that was approved (Go checks its hash under a row lock).
-The Go admin API itself, for the owner, can still apply a proposal directly.
+A personal backend you run on your own computer (a Mac mini or a VM). Your
+AI agent, for example your local Codex, asks it for backend APIs. The agent
+can only **propose**: a new API, or an extension of one you already have.
+**You look at the change and approve it**, and only then the server changes
+the database, in one transaction. A change that fails halfway leaves nothing
+half done, and an API you extended can be restored to its earlier version.
 
-Checked on 2026-12-28 in CI and a Linux container (Go + PostgreSQL 16 for
-real; the model's answers in the agent tests are **scripted**, no real model
-called): all Go tests, the agent tests (80 on main 57f68da), a 54-check
-scenario bench against the real server, and 5,027 orderings of concurrent
-approvals checked against a simulated Go server.
+> **Status: first local preview.** One person, one project, loopback only
+> (127.0.0.1 / ::1). The `/api` endpoints have no app-user auth yet. Not for real data.
 
-The free check, no model and no account, on a machine with Go and the
-PostgreSQL 16 server binaries (`initdb`, `pg_ctl`); run it as a normal user:
+## What you get
+
+- **Four tools for your agent, over MCP:** list and read your APIs, propose a
+  change, ask for it to be applied. No tool applies anything, for any role.
+- **You approve each change.** You see the fields, types and defaults first;
+  approving applies exactly that content, and only once.
+- **Reuse instead of copies.** Asking for new fields on an API that already
+  exists extends it (v1 to v2, same path, v1 clients keep working); asking
+  again for fields it already has changes nothing; breaking changes are refused.
+- **Safe changes.** Each change is one transaction. Extending an API takes a
+  snapshot first, so `restore` can go back to the earlier version; if that
+  would lose data, it first tells you what and waits for your confirmation.
+
+## Quick start
+
+Needs Go 1.25+, the PostgreSQL 16 server binaries (`initdb`, `pg_ctl`,
+`psql`) and Python 3.11+. Run it as a normal user, not root.
+
+**1. Start a throwaway database and the server** (terminal 1):
+
+```sh
+git clone https://github.com/ParkerHwang/intelligent-api && cd intelligent-api
+eval "$(./scripts/local-postgres.sh | grep ^export)"   # synthetic data only, kept in ./.iapi-pg
+go run ./cmd/intelligent-api    # 127.0.0.1:8787; writes ~/.intelligent-api/admin-token (0600)
+```
+
+Wait until it prints `listening on http://127.0.0.1:8787`: step 2 reads the
+admin token that the server writes when it starts.
+
+**2. Install the agent layer and make two keys** (terminal 2, in the same
+`intelligent-api` folder). No model SDK and no model key are needed.
+
+```sh
+cd agent && python3 -m venv .venv && . .venv/bin/activate && pip install -e .
+iapi-agent add-user me owner       # prints your key once; only its hash is stored
+iapi-agent add-user codex editor   # prints the key for your agent
+command -v iapi-agent              # the full path, for step 3
+iapi-agent serve                   # the approval server on 127.0.0.1:8790; leave it running
+```
+
+**3. Connect Codex.** Add this to `~/.codex/config.toml`, with the path from
+step 2 and the `codex` key (another MCP client takes the same command, args
+and env):
+
+```toml
+[mcp_servers.intelligent-api]
+command = "/full/path/to/agent/.venv/bin/iapi-agent"
+args = ["mcp"]
+env = { IAPI_AGENT_KEY = "paste-the-codex-key" }
+```
+
+**4. Ask for an API.** In Codex: *"Use intelligent-api to make a notes API
+with a required title and a text body."* Codex calls `propose_change` and
+then `request_apply`. Nothing has changed yet.
+
+**5. Look at the change** (terminal 3). The approval shows the resource, the
+fields with their types and defaults, and whether it is new or an extension:
+
+```sh
+KEY='paste-your-owner-key'
+curl -s 127.0.0.1:8790/agent/approvals -H "Authorization: Bearer $KEY"
+```
+
+**6. Approve it, then use the new API.** In the list, find the approval with
+`"status":"pending"` whose `change.proposed` is the change you just read, and
+approve that id. Later approvals have other ids, so do not reuse an old one.
+
+```sh
+ID='the id you checked'
+curl -s -X POST "127.0.0.1:8790/agent/approvals/$ID/approve" -H "Authorization: Bearer $KEY"
+curl -s -X POST 127.0.0.1:8787/api/notes -H 'Content-Type: application/json' -d '{"title":"first note"}'
+curl -s 127.0.0.1:8787/api/notes
+```
+
+Ask Codex again later, for example *"add a done flag to notes"*, and the
+proposal is an extension of `notes` (v2), with its own approval id, for you
+to look at and approve the same way. More on the agent layer, its roles and endpoints:
+[agent/README.md](agent/README.md). How it is tested: [docs/testing.md](docs/testing.md).
+
+To try the whole server path with no agent and no account:
 
 ```sh
 IAPI_SMOKE_PLANNER=mock scripts/smoke.sh   # throwaway DB: create, extend, restore; ends with "SMOKE PASS"
 ```
 
-> **Status: first local demo.** One person, one project, loopback only
-> (127.0.0.1 / ::1). The server-side AI is a **mock** (see below). Not for real data.
+## What the server guarantees
 
-## Agent layer (Python, added 2026-12-28)
-
-[`agent/`](agent/README.md) puts a tool-calling agent in front of the Go
-server: FastAPI, the Anthropic Messages API or OpenAI Responses API, four
-tools with role checks and strict argument validation, an MCP front door
-for local coding agents, and an owner's approval before the Go server
-applies anything. Tests and the bench use a
-scripted model behind the real SDK clients; measured results are in
-[docs/agent-layer.md](docs/agent-layer.md).
-
-## What the first demo shows
+The Go server is the authority, whoever sends the request: the agent layer
+above, or the owner calling the Go admin API (`/v1`) directly.
 
 1. **One request proposes one API; a separate apply makes it.**
    `create notes with title!, body:text` becomes a pending proposal for
@@ -47,15 +109,16 @@ scripted model behind the real SDK clients; measured results are in
    it to v2 instead of making a new endpoint?"*. After apply, the path stays
    `/api/notes`, existing rows get the default, and v1 clients still work.
 3. **DB change, failure and restore on sample data.**
-   - Every change runs in one PostgreSQL transaction, with a snapshot first.
-     A failure mid-change (tested with an injected fault) leaves schema,
+   - Every change runs in one PostgreSQL transaction; extending an existing
+     API snapshots it first (a new API has nothing to snapshot). A failure mid-change (tested with an injected fault) leaves schema,
      contract and rows exactly as they were.
    - Breaking changes (type change, removal, new required field without a
      default) are blocked by the Go server, whatever the planner says.
    - `restore` puts a resource back to an earlier version from its snapshot.
-     The first call only reports what would be lost (rows written since the
-     snapshot, and values living only in columns the old version lacks) and
-     returns a `confirm_token`. The token is tied to that exact state: any
+     If anything would be lost (rows written since the snapshot, or values
+     living only in columns the old version lacks), the first call only
+     reports it and returns a `confirm_token`, which a second call must send;
+     with nothing to lose, the first call restores at once. The token is tied to that exact state: any
      write in between makes it stale. Restore snapshots the current state
      first, so it can be undone.
    - Apply/Restore take an exclusive per-resource lock; data reads and writes
@@ -68,8 +131,9 @@ scripted model behind the real SDK clients; measured results are in
 |---|---|
 | Contract rules, reuse detection, DDL, snapshots, restore | **Real** Go + PostgreSQL 16, covered by tests |
 | HTTP control plane (`/v1`) and data plane (`/api`) | **Real**, loopback only (`/api` has no auth), admin token for `/v1` |
-| Turning a request into a contract (default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
-| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). On the owner's Mac mini (Codex 0.178.0-alpha.5, own sign-in, reported by Krispy) the lockdown and signed-out checks pass, one real proposal succeeded, and the **full smoke with a real model passed 1 of 2 runs**: the other stopped at the second call with HTTP 503 after about 2 minutes, storing nothing (cause not confirmed). See [Preview limits](docs/app-server-planner.md#preview-limits) |
+| Proposals from your agent over MCP (`POST /v1/proposals`, structured fields) | **Real**: no planner and no model on the server |
+| Turning a plain-text request into a contract on the server (`POST /v1/requests`, default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
+| `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). In signed-in runs on the owner's Mac mini (Codex 0.178.0-alpha.5, own sign-in) the lockdown and signed-out checks pass, one real proposal succeeded, and the **full smoke with a real model passed 1 of 2 runs**: the other stopped at the second call with HTTP 503 after about 2 minutes, storing nothing (cause not confirmed). See [Preview limits](docs/app-server-planner.md#preview-limits) |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
 | Public exposure, tunnels, deploy | **Not built**, on purpose |
 
@@ -131,8 +195,8 @@ IAPI_CODEX_BIN="$(command -v codex)" IAPI_CODEX_LIVE=1 go test -count=1 ./intern
 ```
 
 If `codex` is not on PATH, point `IAPI_CODEX_BIN` at the Codex binary you
-already use. Krispy ran all three steps on the Mac mini at `e15e5f0`
-(Codex 0.178.0-alpha.5): all pass, and step 3 returned `define` `notes` with
+already use. In a signed-in run on the owner's Mac mini at `e15e5f0`
+(Codex 0.178.0-alpha.5) all three steps passed, and step 3 returned `define` `notes` with
 2 fields, with no auth file copied and no new login.
 
 ### Smoke test of the whole path (fresh install, owner only)
@@ -150,7 +214,7 @@ scripts/smoke.sh                            # planner: your signed-in codex app-
 IAPI_SMOKE_PLANNER=mock scripts/smoke.sh    # same steps without a model
 ```
 
-## Run it
+## Run the Go server alone
 
 Needs Go 1.25+ and PostgreSQL 16 binaries (`initdb`, `pg_ctl`, `psql`).
 
@@ -175,5 +239,6 @@ IAPI_REQUIRE_DB=1 go test -count=1 -v ./...   # IAPI_REQUIRE_DB=1: DB tests fail
 - `internal/engine` — proposals, transactional apply, snapshots, restore, data plane
 - `internal/api` — HTTP handlers
 - `cmd/intelligent-api` — server binary (loopback listen only; refuses a superuser/createdb/createrole/bypassrls DB role)
-- `docs/first-demo.md` — evidence from the run this PR was built on
-- `agent/` — Python agent layer (FastAPI, tool calling, roles, approvals); `docs/agent-layer.md` — its design and bench results
+- `docs/first-demo.md` — evidence from the first demo run
+- `docs/testing.md` — how each part is tested, and the current counts
+- `agent/` — agent layer: MCP tools, roles, approvals, optional model loop; `docs/agent-layer.md` — its design and bench results
