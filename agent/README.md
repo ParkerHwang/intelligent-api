@@ -29,7 +29,9 @@ client ──HTTP──▶ FastAPI (/agent/tasks)          Python, 127.0.0.1:879
                    ▼
                  Go server /v1 (admin token, never shown to the model) ──▶ PostgreSQL 16
 
-owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server apply (the only write path)
+owner ──HTTP──▶ POST /agent/approvals/{id}/approve    ──▶ Go server apply (with the approved
+               POST /agent/approvals/{id}/reconcile        content hash; the agent's only
+                    (only an approval already approved)    write path; Go applies at most once)
 ```
 
 ## Rules the code enforces
@@ -80,11 +82,11 @@ IAPI_AGENT_PROVIDER=anthropic iapi-agent serve   # default model claude-opus-5-6
 # or: OPENAI_API_KEY=... IAPI_AGENT_PROVIDER=openai IAPI_AGENT_MODEL=<your model> iapi-agent serve
 
 # terminal 2: a task, then the owner's approval
-KEY=<the key printed by add-user>
-curl -s 127.0.0.1:8790/agent/tasks -H "Authorization: Bearer $KEY" \
-  -H 'Content-Type: application/json' -d '{"message":"make a notes API with a required title and a text body"}'
-# the answer lists "approvals_requested": [<id>]; approve that id
-curl -s -X POST 127.0.0.1:8790/agent/approvals/<id>/approve -H "Authorization: Bearer $KEY"
+KEY='paste-the-key-printed-by-add-user'
+ID=$(curl -s 127.0.0.1:8790/agent/tasks -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"message":"make a notes API with a required title and a text body"}' |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["approvals_requested"][0])')
+curl -s -X POST "127.0.0.1:8790/agent/approvals/$ID/approve" -H "Authorization: Bearer $KEY"
 ```
 
 Notes on the Anthropic default: `claude-opus-5-6` needs 30-day data
@@ -125,9 +127,12 @@ data, task time p50/p95.
 ```sh
 cd agent && python -m pytest -q                      # unit tests: FakeGo + scripted model
 # + integration with the real Go server. The DB is wiped and its name must end in _test;
-# scripts/local-postgres.sh makes iapi_test (do not run the Go tests on it at the same time):
-IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test python -m pytest -q
-IAPI_AGENT_IT_DATABASE_URL=... python bench/run_bench.py --out bench.json
+# scripts/local-postgres.sh makes iapi_test (do not run the Go tests on it at the same time)
+# and prints the PGPASSFILE line to run in each new terminal:
+export PGPASSFILE="$PWD/../.iapi-pg/pgpass"   # the default place; use the path local-postgres.sh printed
+export IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test
+python -m pytest -q
+python bench/run_bench.py --out bench.json
 ```
 
 Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2026-12-28).

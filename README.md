@@ -3,15 +3,18 @@
 A personal backend server you run on your own computer (Mac mini or a VM).
 Your local Codex, or an AI agent, asks it for backend APIs. The hard part is
 that the requester is a model: so the server only **proposes** each API
-change, a **person approves** it before anything is applied, and the data is
-**kept safe when a request fails halfway or two requests race** (one
-transaction with a snapshot first; an approval applies at most once, and only
-the exact content that was approved).
+change, and the data is **kept safe when a request fails halfway or two
+requests race** (each change is one transaction; changing an existing API
+snapshots it first). Through the Python agent layer, a **person approves**
+each change before it is applied, an approval applies at most once, and only
+the exact content that was approved (Go checks its hash under a row lock).
+The Go admin API itself, for the owner, can still apply a proposal directly.
 
 Checked on 2026-12-28 in CI and a Linux container (Go + PostgreSQL 16 for
 real; the model's answers in the agent tests are **scripted**, no real model
-called): all Go tests, the agent tests (80 on main 57f68da), a 54-check scenario bench against the
-real server, and 5,027 orderings of concurrent approvals.
+called): all Go tests, the agent tests (80 on main 57f68da), a 54-check
+scenario bench against the real server, and 5,027 orderings of concurrent
+approvals checked against a simulated Go server.
 
 The free check, no model and no account, on a machine with Go and the
 PostgreSQL 16 server binaries (`initdb`, `pg_ctl`); run it as a normal user:
