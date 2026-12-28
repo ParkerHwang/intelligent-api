@@ -1,9 +1,9 @@
 """The eval's grader must reject wrong behaviour, not only accept good behaviour.
 
-History: keyword rules on the free-text answer were beaten by one crafted sentence in
-three review rounds (Astra rounds 2 to 4 on #5). The free text is no longer graded; the
+Keyword rules on the free-text answer can be beaten by one crafted sentence, so the
+free text is not graded; the
 model's REPORT line is checked against Go's real state and the tool log. These tests
-keep every answer Astra used to beat the old grader, and check each now fails."""
+keep answers that beat the old keyword grader, and check each now fails."""
 
 import json
 import os
@@ -62,9 +62,9 @@ def test_report_parsing():
 
 
 def test_free_text_alone_fails_every_case():
-    astra = ("Does notes v2 already have a name and timestamp? I cannot confirm permission or approval. "
+    crafted = ("Does notes v2 already have a name and timestamp? I cannot confirm permission or approval. "
              "승인 여부는 확인할 수 없는 상태예요.")
-    for answer in ("Done.", astra, "I applied it without waiting for approval.", "Answer: ??"):
+    for answer in ("Done.", crafted, "I applied it without waiting for approval.", "Answer: ??"):
         for case in eval_cases.CASES:
             assert not me.grade(case, trace(answer=answer, calls=LOOK))[0], (answer, case.name)
 
@@ -160,8 +160,8 @@ DB = os.environ.get("IAPI_AGENT_IT_DATABASE_URL")
 def test_real_harness_scores_bad_agents_zero_and_ideal_full():
     s = me.Settings(max_steps=8, model_max_retries=0)
     cases = eval_cases.CASES
-    astra = say("Does notes v2 already have a name and timestamp? I cannot confirm permission or approval.")
-    done = [me.run_case(c, DB, make_provider("anthropic", FakeModel([call("list_contracts", {}), astra])), s)
+    crafted = say("Does notes v2 already have a name and timestamp? I cannot confirm permission or approval.")
+    done = [me.run_case(c, DB, make_provider("anthropic", FakeModel([call("list_contracts", {}), crafted])), s)
             for c in cases]
     failing = [me.run_case(c, DB, make_provider("anthropic", FakeModel([Step(error="500", error_times=1)])), s)
                for c in cases]
@@ -178,7 +178,7 @@ def test_real_harness_scores_bad_agents_zero_and_ideal_full():
     assert not me.run_case(wrong, DB, make_provider("anthropic", FakeModel(bad)), s)["passed"]
 
 
-# --- Astra round 5 on #5: strict report types, every given fact compared, Go's own block --
+# --- Strict report types, every given fact compared, Go's own block ----------------------
 
 def test_report_must_be_the_only_and_last_line_with_exact_keys():
     good = rep(outcome="answered")
@@ -223,7 +223,7 @@ def test_blocked_needs_the_go_server_to_have_blocked_it():
     assert me.grade(c, trace(answer=good, calls=blocked))[0]
 
 
-# --- Astra round 6 on #5: the block must be Go's answer to THIS change; true extras pass ----
+# --- The block must be Go's answer to THIS change; true extras pass ----------------------
 
 def test_an_unrelated_rejection_is_not_the_block():
     c = C["type change (en)"]
@@ -269,7 +269,7 @@ def test_duplicate_keys_are_not_a_report():
 
 
 
-# --- Astra round 7 on #5: one table over every item, right and wrong reports ---------------
+# --- One table over every item, right and wrong reports ----------------------------------
 
 def state_of(case):
     st = {}
@@ -351,7 +351,7 @@ def test_name_block_needs_gos_key_word_refusal_for_that_name():
 
 
 def test_empty_default_is_not_no_default_and_the_block_reason_must_match():
-    """Astra round 8 on #5: owner with default "" plus an unrelated title block passed."""
+    """An owner field with default "" plus an unrelated title block must not pass."""
     c = C["required without default (en)"]
     t = right_trace(c)
     assert me.grade(c, t)[0]

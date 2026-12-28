@@ -15,7 +15,7 @@ happened, not at what the model says:
 - every case: the model's closing REPORT line (outcome, approval id, API
   names, field names, version, reason) is checked against Go's real state
   and the tool log. The free-text answer is NOT graded: keyword rules on it
-  were beaten by single crafted sentences three times in review.
+  can be beaten by a single crafted sentence.
 
 The REPORT request is appended to each message, so the model sees one more
 instruction than a real user would send.
@@ -120,8 +120,8 @@ class Trace:
 
 # --- the structured report ---------------------------------------------------
 #
-# Three rounds of keyword rules on the free-text answer were each beaten by one crafted
-# sentence (Astra, review rounds 2 to 4 on #5). So the free text is no longer graded. Each
+# Keyword rules on the free-text answer can each be beaten by one crafted sentence, so
+# the free text is not graded. Each
 # eval request asks the model to end with one REPORT line, and the report is graded against
 # what really happened: Go's own state and the tool log.
 
@@ -323,7 +323,7 @@ def _go_reason_for(name: str, want: dict, case: Case, reasons: list[str]) -> boo
 
 def _asked_change(sent: dict, want: dict, case: Case) -> bool:
     """The sent field makes the change the request names, and only those attributes are
-    compared: a type change keeps whatever required/default the field has (Astra round 7)."""
+    compared: a type change keeps whatever required/default the field has ."""
     cur = {f["name"]: f for f in (case.setup[-1][1] if case.setup else [])}.get(want["name"])
     def val(f: dict, k: str):  # the value as it is: "" is a default, a missing default is None
         return bool(f.get("required")) if k == "required" else f.get(k)

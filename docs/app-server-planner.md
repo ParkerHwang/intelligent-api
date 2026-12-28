@@ -5,7 +5,7 @@ Run on 2026-12-15 (UTC) in a Linux cloud container: Go 1.27.5, PostgreSQL 16
 **No ChatGPT sign-in exists in this container, and it cannot reach
 api.openai.com**, so no real model call was made here.
 
-Real signed-in runs were made on the owner's Mac mini by Krispy and are
+Real signed-in runs were made on the owner's Mac mini and are
 reported here, not repeated: one planner-only proposal at `e15e5f0`, and two
 full smoke runs (`scripts/smoke.sh`, [docs/smoke.md](smoke.md)) at `895e40b`.
 **The first smoke run failed at the second model call (HTTP 503 after about
@@ -33,11 +33,11 @@ and [Preview limits](#preview-limits).
 | Control run, same setup without lockdown: canary MCP server starts, check flags it, request offers `mcp__canary` and `exec_command` | **real** Codex 0.177.4 | pass (so the test can tell the difference) |
 | `initialize`, `account/read`, `Plan` against the real app-server, signed out | **real** Codex 0.177.4, fresh `CODEX_HOME` | pass |
 | Server with `-planner codex` and real app-server, signed out: fixed 503, nothing proposed | **real** Codex 0.177.4 | pass |
-| `RealAppServerLockdown`, `RealAppServerSignedOut`, `RealAppServerLive` at `e15e5f0` | **real** ChatGPT-bundled Codex 0.178.0-alpha.5 on the owner's Mac mini, owner's existing ChatGPT sign-in. Run and reported by Krispy, not rerun here | pass, all three |
+| `RealAppServerLockdown`, `RealAppServerSignedOut`, `RealAppServerLive` at `e15e5f0` | **real** ChatGPT-bundled Codex 0.178.0-alpha.5 on the owner's Mac mini, owner's existing ChatGPT sign-in. A signed-in run on the owner's Mac mini, not rerun here | pass, all three |
 | One real signed-in proposal (`RealAppServerLive`) | same Mac mini run: synthetic `notes` request | pass: `action=define`, `resource=notes`, 2 fields. No auth file copied, no new login needed |
-| Full path, smoke run 1 at `895e40b`: request 1 proposal, separate apply, row write | Mac mini, PostgreSQL 16.16 (throwaway SCRAM cluster, loopback, no service), real signed-in Codex. Reported by Krispy | pass |
+| Full path, smoke run 1 at `895e40b`: request 1 proposal, separate apply, row write | Mac mini, PostgreSQL 16.16 (throwaway SCRAM cluster, loopback, no service), real signed-in Codex | pass |
 | Full path, smoke run 1: request 2 (extend `notes`) | same run | **fail: HTTP 503 after about 2 minutes.** No proposal stored, nothing applied. The reason code was not kept (the temp directory with the server log was deleted), so the cause is **not confirmed**. The time matches the 2-minute planner limit (`timed_out`), but that is an inference |
-| Full path, smoke run 2 at `895e40b`: both real model calls, in-place extend of `notes`, restore to v1, v1 row checked | same Mac mini, fresh throwaway DB, logs kept. Reported by Krispy | **pass** |
+| Full path, smoke run 2 at `895e40b`: both real model calls, in-place extend of `notes`, restore to v1, v1 row checked | same Mac mini, fresh throwaway DB, logs kept | **pass** |
 | Result so far | 2 full smoke runs with a real model | **1 of 2 passed**; the other stopped safely at request 2 |
 
 ## How the lockdown works
@@ -86,7 +86,7 @@ and [Preview limits](#preview-limits).
   planner stop (`lockdown_unavailable` / `user_tool_still_enabled`) rather
   than run. `RealAppServerLockdown` checks it against that build with a
   throwaway `CODEX_HOME`; it never touches the owner's own Codex settings.
-  Krispy reports it passes on 0.178.0-alpha.5 at `e15e5f0`.
+  In a signed-in run on the owner's Mac mini it passes on 0.178.0-alpha.5 at `e15e5f0`.
 
 ## Server run with the real app-server, signed out
 

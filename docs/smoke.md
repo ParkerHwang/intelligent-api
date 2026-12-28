@@ -71,8 +71,8 @@ in the log, and nothing has been applied.
 |---|---|---|
 | `IAPI_SMOKE_PLANNER=mock` | Linux cloud container, Go 1.27.5, PostgreSQL 16.15, as a non-root user, 2026-12-15 | `SMOKE PASS`, temp directory and both processes gone afterwards |
 | real planner, signed out | same container, Codex 0.177.4 with no sign-in | stops at request 1 with the fixed 503 text and `SMOKE FAIL`, prints `codex planner: result=not_signed_in phase=inspect …`, cleans up |
-| real planner, signed in, run 1 at `895e40b` | owner's Mac mini, PostgreSQL 16.16, reported by Krispy | request 1, apply and row write pass; **request 2 failed: HTTP 503 after about 2 minutes**, nothing stored or applied. Reason code not kept (log deleted); cause not confirmed |
-| real planner, signed in, run 2 at `895e40b` | same, fresh throwaway DB, logs kept, reported by Krispy | **SMOKE PASS**: both model calls, in-place extend, restore to v1, v1 row checked |
+| real planner, signed in, run 1 at `895e40b` | a signed-in run on the owner's Mac mini, PostgreSQL 16.16 | request 1, apply and row write pass; **request 2 failed: HTTP 503 after about 2 minutes**, nothing stored or applied. Reason code not kept (log deleted); cause not confirmed |
+| real planner, signed in, run 2 at `895e40b` | same, fresh throwaway DB, logs kept | **SMOKE PASS**: both model calls, in-place extend, restore to v1, v1 row checked |
 
 So far **1 of 2** real-model runs passed. Each run now ends with the
 planner's `codex planner:` lines (step times and end reason), so a failure
