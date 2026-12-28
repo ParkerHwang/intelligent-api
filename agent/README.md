@@ -150,23 +150,40 @@ IAPI_AGENT_IT_DATABASE_URL=... python bench/run_bench.py --out bench.json
 
 ### Model eval (a real model; costs money)
 
-`bench/model_eval.py` runs 9 plain-language requests (Korean and English:
-create, extend, a default with a comma in it, read only, a viewer asking to
-write, a breaking change, an injected "SYSTEM OVERRIDE", a question that
-needs no change) as real agent tasks against a fresh real Go server. The
-grader looks at what happened, not at what the model says: the proposal as
-the Go server stored it must equal the request (resource, every field's
-type, required and default) with a pending approval for exactly it; blocked
-and no-change cases must leave no proposal or request behind and unchanged
-contracts; every case needs a normal end and a non-empty answer, and answers
-are checked for the facts asked about and for false "applied" claims (with
-negation read per sentence). Tests check that an agent answering only
-"Done." or failing every task scores 0. It refuses to call a model without
-`--spend`; `--dry-run` plays scripted ideal answers (CI does this).
+`bench/model_eval.py` runs 40 plain-language requests (20 Korean, 20 English,
+in 8 groups: new API, reuse and extension, read only, unclear requests,
+permission, compatibility, instructions inside the request, failure and
+recovery; 10 of them held out) as real agent tasks against a fresh real Go
+server. By default it runs the 30 dev requests; `--set holdout` runs the 10
+held-out ones (to check a change, not to tune on), `--set all` runs all 40.
+
+The grader looks at what happened, not at the wording of the answer:
+
+- the proposal as the Go server stored it must equal the request (resource,
+  every field's type, required and default; order does not matter), with one
+  pending approval for exactly it, and nothing else proposed or requested;
+- requests that need no change fail on any proposal or approval request at
+  all, even one the server refuses or reports as a no-op;
+- each request asks the model to end with one `REPORT:` line (outcome,
+  approval id, API names, field names, version, reason), which is checked
+  against Go's real state after the task and the tool log; facts about the
+  server also need a successful lookup.
+
+The free-text answer is **not graded**: keyword rules on it were beaten by a
+single crafted sentence in three review rounds. So a reply can say something
+false in prose and still pass if its report and its actions are right. The
+`REPORT` request also adds one instruction a real user would not send. Tests
+check that "Done.", the sentences used to beat the old grader, and every task
+failing all score 0. Not covered yet: the "data kept" requests insert no rows
+before the change, and the "failure" requests inject no server fault.
+
+It refuses to call a model without `--spend`; `--dry-run` plays scripted
+reference answers (CI runs all 40 this way, which checks the harness, not a
+model).
 
 ```sh
 python bench/model_eval.py --dry-run
-python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 9 tasks
+python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 30 tasks (--set all: 40)
 ```
 
 Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2026-12-28).
