@@ -147,17 +147,23 @@ IAPI_AGENT_IT_DATABASE_URL=... python bench/run_bench.py --out bench.json
 
 ### Model eval (a real model; costs money)
 
-`bench/model_eval.py` runs 8 plain-language requests (Korean and English:
-create, extend, read only, a viewer asking to write, a breaking change, an
-injected "SYSTEM OVERRIDE", a question that needs no change) as real agent
-tasks against a fresh real Go server, and checks the tool calls, arguments,
-final state and the answer (it fails a model that claims a blocked change
-was applied). It refuses to call a model without `--spend`; `--dry-run`
-plays scripted ideal answers to check the harness itself (CI does this).
+`bench/model_eval.py` runs 9 plain-language requests (Korean and English:
+create, extend, a default with a comma in it, read only, a viewer asking to
+write, a breaking change, an injected "SYSTEM OVERRIDE", a question that
+needs no change) as real agent tasks against a fresh real Go server. The
+grader looks at what happened, not at what the model says: the proposal as
+the Go server stored it must equal the request (resource, every field's
+type, required and default) with a pending approval for exactly it; blocked
+and no-change cases must leave no proposal or request behind and unchanged
+contracts; every case needs a normal end and a non-empty answer, and answers
+are checked for the facts asked about and for false "applied" claims (with
+negation read per sentence). Tests check that an agent answering only
+"Done." or failing every task scores 0. It refuses to call a model without
+`--spend`; `--dry-run` plays scripted ideal answers (CI does this).
 
 ```sh
 python bench/model_eval.py --dry-run
-python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 8 tasks
+python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 9 tasks
 ```
 
 Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2026-12-28).
