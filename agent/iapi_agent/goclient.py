@@ -95,8 +95,11 @@ class GoClient:
             raise GoBadResponse("proposal: unexpected body")
         return body
 
-    def apply(self, proposal_id: int) -> dict:
-        body = self._call("POST", f"/v1/proposals/{proposal_id}/apply", json_body={})
+    def apply(self, proposal_id: int, content_sha256: str | None = None) -> dict:
+        """With content_sha256, Go applies only if the proposal still has exactly that content,
+        compared inside its row lock (HTTP 409 otherwise)."""
+        body = self._call("POST", f"/v1/proposals/{proposal_id}/apply",
+                          json_body={"content_sha256": content_sha256} if content_sha256 else {})
         # An empty or odd 200 is not proof of an apply.
         if not (isinstance(body, dict) and body.get("applied") is True
                 and isinstance(body.get("contract"), dict) and isinstance(body["contract"].get("version"), int)):

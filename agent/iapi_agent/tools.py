@@ -190,7 +190,8 @@ class ToolExecutor:
     def _propose_change(self, a: ProposeArgs) -> ToolOutcome:
         p = self.go.propose_fields(a.resource, go_fields(a), timeout=self.time_left())
         # What the owner will see and approve: the change as the Go server validated it.
-        change = {k: p[k] for k in ("kind", "from_version", "added", "proposed", "reasons", "message") if k in p}
+        change = {k: p[k] for k in ("kind", "from_version", "added", "proposed", "reasons", "message", "content_sha256")
+                  if k in p}
         self.ledger.track(Tracked(proposal_id=int(p["id"]), resource=p["resource"], status=p["status"],
                                   created_by=self.user.name, change=change))
         keep = ("id", "resource", "kind", "status", "reused_existing", "from_version", "added", "reasons", "message")
