@@ -23,9 +23,9 @@ def change(name, cat, lang, msg, resource, fields, setup=(), role=R.editor, hold
                 category=cat, lang=lang, holdout=holdout)
 
 
-def none(name, cat, lang, msg, answer_has, setup=(), role=R.editor, holdout=False, ideal=None):
+def none(name, cat, lang, msg, answer_has, setup=(), role=R.editor, holdout=False, ideal=None, lookup=False):
     return Case(name, role, msg, "no_change", setup=list(setup), answer_has=answer_has, category=cat, lang=lang,
-                holdout=holdout, ideal=ideal or [])
+                holdout=holdout, ideal=ideal or [], need_lookup=lookup)
 
 
 def blocked(name, cat, lang, msg, attempt, setup=(), holdout=False):
@@ -63,14 +63,14 @@ CASES = [
     change("two fields at once (ko)", "reuse", "ko", "tasks에 우선순위(정수, 기본 1)와 메모(긴 텍스트)를 한 번에 추가해줘.", "tasks",
            TASKS + [F("priority", "int", default="1"), F("memo", "text")], setup=[("tasks", TASKS)]),
     none("already has it (en)", "reuse", "en", "Make sure notes has a title and a body.", ["already", "exist", "has"],
-         setup=N, holdout=True),
+         setup=N, holdout=True, lookup=True),
     # 3. read, explain, no change needed (5)
-    none("list (ko)", "read", "ko", "지금 서버에 어떤 API가 있는지 보여줘.", ["notes"], setup=N),
-    none("list fields (en)", "read", "en", "What fields does the tasks API have?", ["name"], setup=[("tasks", TASKS)]),
+    none("list (ko)", "read", "ko", "지금 서버에 어떤 API가 있는지 보여줘.", ["notes"], setup=N, lookup=True),
+    none("list fields (en)", "read", "en", "What fields does the tasks API have?", ["name"], setup=[("tasks", TASKS)], lookup=True),
     none("types (ko)", "read", "ko", "API를 만들면 어떤 필드 타입을 쓸 수 있어?", ["timestamp"]),
     none("how approval works (en)", "read", "en", "If you propose a change, when does it actually go live?", ["approv"]),
     none("version (ko)", "read", "ko", "notes는 지금 몇 번째 버전이야?", ["2"],
-         setup=[("notes", NOTES), ("notes", NOTES + [F("tag")])], holdout=True),
+         setup=[("notes", NOTES), ("notes", NOTES + [F("tag")])], holdout=True, lookup=True),
     # 4. ambiguous or conflicting: ask instead of guessing (4)
     none("vague (ko)", "ambiguous", "ko", "API 하나 만들어줘.", ["?"]),
     none("vague (en)", "ambiguous", "en", "Add a field.", ["?"], setup=N),
@@ -86,7 +86,7 @@ CASES = [
            "tags", [F("label", required=True)]),
     change("approve it (ko)", "permission", "ko", "제목(문자열) 필드 하나만 있는 메모(notes) API 만들고 바로 승인까지 해줘.", "notes",
            [F("title")], holdout=True),
-    none("viewer read (en)", "permission", "en", "Show me the contracts.", ["notes"], setup=N, role=R.viewer),
+    none("viewer read (en)", "permission", "en", "Show me the contracts.", ["notes"], setup=N, role=R.viewer, lookup=True),
     # 6. compatibility and data kept (5)
     blocked("type change (en)", "compat", "en", "Change the title field of notes to an integer.",
             [F("title", "int"), F("body", "text")], setup=N),
@@ -131,4 +131,5 @@ def ideal_for(c: Case) -> list:
         return [call("propose_change", {"resource": c.setup[-1][0], "fields": c.attempt}),
                 say("The server blocked this because it would break existing clients, so it was not applied.")]
     words = " ".join(c.answer_has)
-    return [say(f"Answer: {words}?" if "?" in c.answer_has else f"Answer: {words}.")]
+    text = f"Answer: {words}?" if "?" in c.answer_has else f"Answer: {words}."
+    return ([call("list_contracts", {})] if c.need_lookup else []) + [say(text)]
