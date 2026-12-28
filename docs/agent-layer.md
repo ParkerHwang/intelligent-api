@@ -19,12 +19,12 @@ Go server sees them; the Go server validates again.
 
 ## Bench 2026-12-28
 
-Run at 2026-12-28 12:01:50 UTC on code commit `6e7ea6d`, in a Linux container: real
+Run at 2026-12-28 12:10:25 UTC on code commit `23a2c3c`, in a Linux container: real
 Go server (`-planner mock`) and PostgreSQL 16, real `anthropic` and `openai`
 SDK clients, **scripted model answers** (no model API called; the token
 counts below are the fake's placeholder usage, 1 in and 1 out per call). The
 same 27 checks ran once per provider (Anthropic Messages
-API wire format, OpenAI Responses API wire format); 6.6 s in total.
+API wire format, OpenAI Responses API wire format); 7.7 s in total.
 
 ```sh
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_agent_test \
@@ -58,8 +58,8 @@ to fail.
 | `approvals_apply_failed` | 1 | 1 |
 | `failures_checked_for_data_change` | 7 | 7 |
 | `failures_that_changed_data` | 0 | 0 |
-| `task_ms_p50` | 6.5 | 8.1 |
-| `task_ms_p95` | 1315.0 | 1337.6 |
+| `task_ms_p50` | 6.4 | 7.1 |
+| `task_ms_p95` | 1192.5 | 1191.6 |
 
 - `tasks_failed` by reason (each provider): max_steps 1, model_rate_limited 1, model_refused 1, model_server 1, model_timeout 1, model_truncated 1.
 - Tool errors by kind: invalid_arguments 3, not_permitted 1, refused 2, unknown_tool 1.
