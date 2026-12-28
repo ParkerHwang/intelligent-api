@@ -1,8 +1,27 @@
 # intelligent-api
 
 A personal backend server you run on your own computer (Mac mini or a VM).
-Your local Codex asks it for backend APIs; the server checks every request
-against its own rules, reuses what already exists, and owns the database.
+Your local Codex, or an AI agent, asks it for backend APIs. The hard part is
+that the requester is a model: so the server only **proposes** each API
+change, and the data is **kept safe when a request fails halfway or two
+requests race** (each change is one transaction; changing an existing API
+snapshots it first). Through the Python agent layer, a **person approves**
+each change before it is applied, an approval applies at most once, and only
+the exact content that was approved (Go checks its hash under a row lock).
+The Go admin API itself, for the owner, can still apply a proposal directly.
+
+Checked on 2026-12-28 in CI and a Linux container (Go + PostgreSQL 16 for
+real; the model's answers in the agent tests are **scripted**, no real model
+called): all Go tests, the agent tests (80 on main 57f68da), a 54-check
+scenario bench against the real server, and 5,027 orderings of concurrent
+approvals checked against a simulated Go server.
+
+The free check, no model and no account, on a machine with Go and the
+PostgreSQL 16 server binaries (`initdb`, `pg_ctl`); run it as a normal user:
+
+```sh
+IAPI_SMOKE_PLANNER=mock scripts/smoke.sh   # throwaway DB: create, extend, restore; ends with "SMOKE PASS"
+```
 
 > **Status: first local demo.** One person, one project, loopback only
 > (127.0.0.1 / ::1). The server-side AI is a **mock** (see below). Not for real data.
@@ -19,8 +38,10 @@ scripted model behind the real SDK clients; measured results are in
 
 ## What the first demo shows
 
-1. **One request makes one API.** `create notes with title!, body:text`
-   becomes contract `notes` v1 and opens `POST/GET /api/notes`.
+1. **One request proposes one API; a separate apply makes it.**
+   `create notes with title!, body:text` becomes a pending proposal for
+   contract `notes` v1; after `POST /v1/proposals/{id}/apply` it opens
+   `POST/GET /api/notes`.
 2. **A second request extends the same contract.** Asking for notes again with
    a new `priority` field is answered with *"notes already exists (v1). Extend
    it to v2 instead of making a new endpoint?"*. After apply, the path stays
@@ -99,7 +120,7 @@ Nothing below copies credentials. Step 3 makes one model call on your plan.
 
 ```sh
 codex login status        # expect: Logged in using ChatGPT (else: codex login, Sign in with ChatGPT)
-git fetch origin codex/app-server-planner && git checkout FETCH_HEAD
+git checkout main && git pull   # the planner is merged; no separate branch
 # 1. Protocol and lockdown checks against your Codex build (throwaway signed-out
 #    CODEX_HOME with a canary MCP server and hooks; loopback stand-in model; no model call):
 IAPI_CODEX_BIN="$(command -v codex)" go test -count=1 ./internal/planner -run 'RealAppServer(SignedOut|Lockdown)' -v

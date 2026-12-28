@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -24,7 +25,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     if a.cmd == "add-user":
-        path = a.users_file or Settings.__dataclass_fields__["users_file"].default_factory()  # type: ignore[misc]
+        # The same file `serve` reads: --users-file, else IAPI_AGENT_USERS_FILE, else the default.
+        env = os.environ.get("IAPI_AGENT_USERS_FILE")
+        path = a.users_file or (Path(env) if env else
+                                Settings.__dataclass_fields__["users_file"].default_factory())  # type: ignore[misc]
         key = add_user(path, a.name, Role(a.role))
         print(f"added {a.name} ({a.role}) to {path}")
         print(f"key (shown once, keep it private): {key}")

@@ -4,10 +4,11 @@ A Python agent in front of the Go server. A person (or their own tool) sends
 a plain-language request; a model (Anthropic Messages API or OpenAI
 Responses API) works it out with **tool calls**; every tool call goes
 through a **role check**, **strict argument validation** and then the Go
-server, which keeps final authority. **Nothing changes in the database from
-inside a model turn**: the model can only propose and ask, and an owner's
-approval makes the Go server run its own apply (policy check, stale check,
-one transaction, snapshot first).
+server, which keeps final authority. **No contract or data table changes
+from inside a model turn**: the model can only propose (the Go server stores
+the proposal) and ask (the agent records an approval request), and an
+owner's approval makes the Go server run its own apply (policy check, stale
+check, one transaction, snapshot first).
 
 > Added 2026-12-28. Local and private like the rest of the repo: loopback
 > only, one machine. Tests and the bench use a **scripted model**; no model
@@ -28,7 +29,9 @@ client ──HTTP──▶ FastAPI (/agent/tasks)          Python, 127.0.0.1:879
                    ▼
                  Go server /v1 (admin token, never shown to the model) ──▶ PostgreSQL 16
 
-owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server apply (the only write path)
+owner ──HTTP──▶ POST /agent/approvals/{id}/approve    ──▶ Go server apply (with the approved
+               POST /agent/approvals/{id}/reconcile        content hash; the agent's only
+                    (only an approval already approved)    write path; Go applies at most once)
 ```
 
 ## Rules the code enforces
@@ -36,12 +39,12 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | Rule | Where |
 |---|---|
 | The model is offered only the tools its caller's role allows, and the executor checks the role again on every call (a hallucinated or hidden tool name is refused) | `tools.py` `allowed`, `tools_for` |
-| No tool applies anything. `request_apply` records a request; only `POST /agent/approvals/{id}/approve` by an **owner** calls the Go apply | `approvals.py`, `app.py` |
+| No tool applies anything. `request_apply` records a request; only an **owner** calls the Go apply, by `POST /agent/approvals/{id}/approve` or, for an approval already approved whose outcome is unknown, `.../reconcile`. Go applies a proposal at most once | `approvals.py`, `app.py` |
 | `request_apply` only accepts a proposal this user made through the agent, with status `needs_confirmation`; blocked, noop or foreign proposals are refused | `tools.py` `_request_apply` |
-| Arguments are validated strictly (names `^[a-z][a-z0-9_]{0,39}$`, 5 field types, ≤40 fields, no unknown keys, no `,` `=` or line breaks in defaults, no type coercion) **before** the Go server is called; the Go server validates again | `tools.py` |
+| Arguments are validated strictly (names `^[a-z][a-z0-9_]{0,39}$`, 5 field types, ≤40 fields, no unknown keys, defaults up to 200 characters sent as JSON and checked by Go against the field's type, no type coercion) **before** the Go server is called; the Go server validates again | `tools.py` |
 | Model turns that end in refusal, truncation or a schema failure run **none** of their tool calls | `loop.py` |
 | Bounds: SDK retries per model call, each HTTP attempt capped by the task's remaining time, `max_steps` per task, a task deadline, ≤8 tool calls per turn, Go call timeouts (longer for propose, which may run the Go planner) | `config.py`, `loop.py` |
-| One approval runs the Go apply at most once: pending → applying is a single conditional UPDATE in SQLite, a reject only works while pending, and only one open approval can exist per proposal (unique index) | `approvals.py` |
+| An approval is claimed once: pending → applying is a single conditional UPDATE in SQLite, a reject only works while pending, and only one open approval can exist per proposal (unique index). The apply itself may be sent again by reconcile; Go's row lock makes it happen at most once | `approvals.py` |
 | Fields go to the Go server as JSON (`POST /v1/proposals`), never as text for a planner to parse, so defaults like `"tea and coffee"` arrive exactly as given | `goclient.py`, Go `ProposeFields` |
 | The owner is shown the change as the Go server validated it (kind, fields, types, defaults, from-version), and at approval the layer reads the proposal back from Go and refuses if it is no longer exactly that, or no longer pending | `approvals.py` |
 | An apply answer is trusted only if it confirms the apply. Every approve, re-apply and reconcile settles through one function (`_settle`), from Go's record of the proposal, and only if the approval is still undecided; a claimed approval never goes back to `pending`, so a reject cannot win after an apply may have been sent. Content that differs from what the owner saw is never applied: the apply call carries Go's own hash of the approved content (`content_sha256`), and Go compares it inside the proposal's row lock, on the content read under that lock, so nothing can change between the check and the apply. A lost or odd answer is settled by reading the proposal back from Go, but only a final Go state settles it (`applied`, or `failed`/`blocked`/`noop`); `needs_confirmation` may mean Go's apply is still running, so the approval stays `unknown`. `POST /agent/approvals/{id}/reconcile` reads again and, if Go still shows `needs_confirmation`, sends the approved apply again: Go locks the proposal row, so a second apply can never apply twice (tested against the real server) | `approvals.py` |
@@ -67,16 +70,24 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 
 ## Run it (owner only)
 
+Needs Python 3.11 or newer and the Go server running (see the top-level
+README); the agent reads the same admin token (`IAPI_ADMIN_TOKEN` or
+`IAPI_TOKEN_FILE`). A real model call costs money on your own account.
+
 ```sh
+# terminal 1: the agent server
 cd agent && python -m pip install -e '.[test]'
-iapi-agent add-user parker owner            # prints a key once; stores only its hash
-# Go server running (see the top-level README); the agent reads the same admin token
+iapi-agent add-user parker owner            # prints a key once; stores only its hash: copy it
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 IAPI_AGENT_PROVIDER=anthropic iapi-agent serve   # default model claude-opus-5-6, effort medium
 # or: OPENAI_API_KEY=... IAPI_AGENT_PROVIDER=openai IAPI_AGENT_MODEL=<your model> iapi-agent serve
-curl -s 127.0.0.1:8790/agent/tasks -H "Authorization: Bearer $KEY" \
-  -H 'Content-Type: application/json' -d '{"message":"make a notes API with a required title and a text body"}'
-curl -s -X POST 127.0.0.1:8790/agent/approvals/1/approve -H "Authorization: Bearer $KEY"
+
+# terminal 2: a task, then the owner's approval
+KEY='paste-the-key-printed-by-add-user'
+ID=$(curl -s 127.0.0.1:8790/agent/tasks -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"message":"make a notes API with a required title and a text body"}' |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["approvals_requested"][0])')
+curl -s -X POST "127.0.0.1:8790/agent/approvals/$ID/approve" -H "Authorization: Bearer $KEY"
 ```
 
 Notes on the Anthropic default: `claude-opus-5-6` needs 30-day data
@@ -143,9 +154,13 @@ data, task time p50/p95.
 
 ```sh
 cd agent && python -m pytest -q                      # unit tests: FakeGo + scripted model
-IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_agent_test \
-  python -m pytest -q                                # + integration with the real Go server (DB is wiped; name must end in _test)
-IAPI_AGENT_IT_DATABASE_URL=... python bench/run_bench.py --out bench.json
+# + integration with the real Go server. The DB is wiped and its name must end in _test;
+# scripts/local-postgres.sh makes iapi_test (do not run the Go tests on it at the same time)
+# and prints the PGPASSFILE line to run in each new terminal:
+export PGPASSFILE="$PWD/../.iapi-pg/pgpass"   # the default place; use the path local-postgres.sh printed
+export IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test
+python -m pytest -q
+python bench/run_bench.py --out bench.json
 ```
 
 ### Model eval (a real model; costs money)
@@ -204,7 +219,8 @@ every order of each two-actor pair, and approve + reconcile + content change bou
 applies at most once, never changed content, the record agrees with Go or is still
 undecided, metrics count once). It found the order Astra reported in review round 5 in
 the code before that fix, and a planted bug, which a test also checks. It covers one
-approval and these two-actor pairs, not three actors or crashes between steps.
+approval; the three-actor case only within its bound; and not a process crash
+between steps, a timeout before commit or a failed read.
 
 ## Limits (honest list)
 
@@ -224,8 +240,8 @@ approval and these two-actor pairs, not three actors or crashes between steps.
   row fingerprints before and after. An unrelated write at the same time
   would be counted as a change (a false alarm, never a hidden change).
 - `tasks_succeeded` means the conversation ended normally, not that the
-  person's goal was reached; the model eval (`bench/model_eval.py`) grades
-  goals.
+  person's goal was reached. A model eval that grades goals is in review
+  (PR #5), not on main yet.
 - No real model run yet; prompt quality with a real model is untested.
 - No streaming; each task answers when it is done.
 - The open Dec 16 question (a 503 from the Go server's Codex planner on the

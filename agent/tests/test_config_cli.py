@@ -37,3 +37,15 @@ def test_add_user_stores_only_a_hash(tmp_path):
     assert UserStore.load(p).authenticate("Bearer wrong") is None
     with pytest.raises(ValueError):
         add_user(p, "parker", Role.viewer)
+
+
+def test_add_user_writes_the_file_serve_reads(tmp_path, monkeypatch, capsys):
+    """IAPI_AGENT_USERS_FILE is honoured by add-user too (it used to write the default file)."""
+    from iapi_agent import cli
+    p = tmp_path / "users.json"
+    monkeypatch.setenv("IAPI_AGENT_USERS_FILE", str(p))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert cli.main(["add-user", "parker", "owner"]) == 0
+    assert p.exists() and not (tmp_path / "home" / ".intelligent-api").exists()
+    key = capsys.readouterr().out.split("keep it private): ")[1].strip()
+    assert UserStore.load(p).authenticate(f"Bearer {key}").name == "parker"
