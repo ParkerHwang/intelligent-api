@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 from conftest import EDITOR, VIEWER
 from test_tools import NOTES
@@ -31,3 +32,85 @@ def test_bad_arguments_reach_the_executor_not_coerced(go_client, fake_go):
     assert json.loads(bad)["error"] == "invalid_arguments"  # a string "true" is not a boolean
     assert m.snapshot()["tool_errors_by_kind"] == {"invalid_arguments": 1}
     assert ("POST", "/v1/proposals") not in fake_go.calls
+
+
+# --- Astra round 3 on #6: the LangChain path carries the loop's rules ---------------------
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from conftest import auth  # noqa: E402
+from iapi_agent.app import create_app  # noqa: E402
+from iapi_agent.audit import Audit  # noqa: E402
+from iapi_agent.fakemodel import FakeModel, make_provider  # noqa: E402
+from iapi_agent.langchain_tools import LangChainTask, langchain_task  # noqa: E402
+
+
+def test_each_task_has_its_own_id_and_an_audit_trail(go_client):
+    audit = Audit(None)
+    a, b = LangChainTask(go_client, EDITOR, Ledger(), audit=audit), LangChainTask(go_client, EDITOR, Ledger())
+    assert a.task_id != b.task_id and a.task_id.startswith("langchain-")
+    by_name(a.tools)["list_contracts"].invoke({})
+    assert [e["event"] for e in audit.events] == ["langchain_tool"] and audit.events[0]["task"] == a.task_id
+
+
+def test_call_limit_and_deadline(go_client):
+    t = LangChainTask(go_client, EDITOR, Ledger(), max_calls=2)
+    tools = by_name(t.tools)
+    tools["list_contracts"].invoke({})
+    tools["list_contracts"].invoke({})
+    assert "2 tool calls" in tools["list_contracts"].invoke({})
+    now = [0.0]
+    t2 = LangChainTask(go_client, EDITOR, Ledger(), deadline_s=10, clock=lambda: now[0])
+    now[0] = 11
+    assert "deadline" in by_name(t2.tools)["list_contracts"].invoke({})
+
+
+def test_repeated_failing_call_stops_the_task(go_client, fake_go):
+    fake_go.fail = {"propose_503"}
+    m = Metrics()
+    t = LangChainTask(go_client, EDITOR, Ledger(), m)
+    p = by_name(t.tools)["propose_change"]
+    p.invoke(NOTES)
+    p.invoke(NOTES)
+    assert t.stopped == "repeated_failing_call" and m.snapshot()["repeated_failing_calls"] == 1
+    fake_go.fail = set()
+    assert "stopped" in by_name(t.tools)["list_contracts"].invoke({})
+
+
+def test_key_is_checked_on_every_call(go_client, fake_go):
+    who = [EDITOR]
+    t = LangChainTask(go_client, lambda: who[0], Ledger())
+    tools = by_name(t.tools)
+    who[0] = None  # key removed
+    assert "no longer valid" in tools["propose_change"].invoke(NOTES)
+    who[0] = VIEWER  # role lowered
+    assert "may not call" in tools["propose_change"].invoke(NOTES)
+    assert ("POST", "/v1/proposals") not in fake_go.calls
+
+
+def test_a_failed_task_withdraws_its_approvals(go_client):
+    led = Ledger()
+    try:
+        with langchain_task(go_client, EDITOR, led) as t:
+            tools = by_name(t.tools)
+            p = json.loads(tools["propose_change"].invoke(NOTES))
+            tools["request_apply"].invoke({"proposal_id": p["id"], "summary": "notes"})
+            raise RuntimeError("the LangChain agent crashed")
+    except RuntimeError:
+        pass
+    assert [a["status"] for a in led.list()] == ["cancelled"]
+
+
+def test_owner_approves_a_langchain_request_on_the_http_server(tmp_path, settings, go_client, fake_go, users):
+    """Same SQLite file and the same scope (the Go URL) as the HTTP server."""
+    db = str(tmp_path / "agent.db")
+    with langchain_task(go_client, EDITOR, Ledger(db, scope=settings.go_url)) as t:
+        tools = by_name(t.tools)
+        p = json.loads(tools["propose_change"].invoke(NOTES))
+        a = json.loads(tools["request_apply"].invoke({"proposal_id": p["id"], "summary": "notes"}))
+    c = TestClient(create_app(replace(settings, ledger_path=db), provider=make_provider("anthropic", FakeModel([])),
+                              go=go_client, users=users))
+    shown = c.get("/agent/approvals", headers=auth("owner")).json()
+    assert [x["id"] for x in shown] == [a["approval_id"]] and shown[0]["task_id"] == t.task_id
+    r = c.post(f"/agent/approvals/{a['approval_id']}/approve", headers=auth("owner")).json()
+    assert r["status"] == "applied" and fake_go.applies == 1

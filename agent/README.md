@@ -59,7 +59,7 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | Part | Status |
 |---|---|
 | FastAPI app, roles, rate limit, approvals, metrics, audit log | **Real**, tested |
-| LangChain adapter (`langchain_tools.py`) | **Real**, tested with `langchain-core` (no LangChain model) |
+| LangChain adapter (`langchain_tools.py`) | **Real** tool adapter with task limits, tested with `langchain-core` (no LangChain model or agent loop) |
 | MCP front door (`iapi-agent mcp`) | **Real**, tested in-process and as a stdio subprocess with the official MCP client |
 | Tool executor and argument validation | **Real**, tested |
 | Go server + PostgreSQL in integration tests and the bench | **Real** (Go side runs its `mock` planner) |
@@ -123,11 +123,21 @@ Client config (the usual `mcpServers` shape; adapt to your client):
 
 ## LangChain adapter
 
-`iapi_agent.langchain_tools.langchain_tools(go, user, ledger)` returns the
-same tools as LangChain `StructuredTool`s for an existing LangChain agent.
-They run through the same executor, with the role of the bound user; the
-JSON schema is passed as-is, so LangChain does not coerce arguments first.
-Install with `pip install -e 'agent[langchain]'`.
+`iapi_agent.langchain_tools.langchain_task(go, user, ledger, audit=...)` gives
+one task's tools as LangChain `StructuredTool`s for an existing LangChain
+agent. They run through the same executor and the same SQLite record (and
+scope) as the HTTP server, so an owner approves LangChain's requests there.
+The JSON schema is passed as-is, so LangChain does not coerce arguments first.
+
+LangChain runs the loop, so the adapter carries the loop's rules itself: its
+own task id, the user looked up again on every call (pass a function), a call
+limit (30) and a deadline (300 s), a stop when the same failing call repeats,
+one propose at a time per process, an audit line per call, and withdrawing
+the task's approvals when the `with` block raises (or `finish(ok=False)`).
+What it cannot see stays the LangChain runner's job: the model's own retries
+and timeouts, its step count, and whether the run as a whole succeeded. It is
+a tool adapter, tested with `langchain-core` only, not with a LangChain model
+or agent loop. Install with `pip install -e 'agent[langchain]'`.
 
 ## Endpoints
 
