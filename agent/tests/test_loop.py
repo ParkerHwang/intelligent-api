@@ -5,7 +5,7 @@ from test_tools import NOTES
 
 from iapi_agent.approvals import Ledger, apply_approved
 from iapi_agent.audit import Audit
-from iapi_agent.fakemodel import FakeModel, Step, call, make_provider, say
+from iapi_agent.fakemodel import FakeModel, Ref, Step, call, make_provider, say
 from iapi_agent.loop import AgentRunner
 from iapi_agent.metrics import Metrics
 
@@ -17,7 +17,7 @@ def runner(settings, go_client, fm, wire, retries=2):
 
 
 def test_create_waits_for_owner_then_applies(settings, go_client, fake_go, wire):
-    fm = FakeModel([call("propose_change", NOTES), call("request_apply", {"proposal_id": 1, "summary": "create notes"}),
+    fm = FakeModel([call("propose_change", NOTES), call("request_apply", {"proposal_id": Ref("id"), "summary": "create notes"}),
                     say("I proposed notes; it is waiting for an owner.")])
     r, m = runner(settings, go_client, fm, wire)
     res = r.run(EDITOR, "make a notes API with title, body, priority")
@@ -35,7 +35,7 @@ def test_viewer_is_offered_read_tools_only_and_blocked_if_it_tries(settings, go_
     offered = fm.requests[0]["tools"]
     assert sorted(t["name"] for t in offered) == ["get_contract", "list_contracts"]
     assert res.tool_calls[0].error == "not_permitted" and m.snapshot()["blocked_unauthorized"] == 1
-    assert ("POST", "/v1/requests") not in fake_go.calls
+    assert ("POST", "/v1/proposals") not in fake_go.calls
 
 
 def test_bad_arguments_then_corrected(settings, go_client, fake_go, wire):
@@ -81,7 +81,7 @@ def test_refusal_and_truncation_run_no_tools(settings, go_client, fake_go, wire)
         r, _ = runner(settings, go_client, fm, wire)
         res = r.run(EDITOR, "x")
         assert res.failure == failure and res.tool_calls == []
-    assert ("POST", "/v1/requests") not in fake_go.calls
+    assert ("POST", "/v1/proposals") not in fake_go.calls
 
 
 def test_step_limit(settings, go_client, wire):
@@ -97,7 +97,7 @@ def test_planner_unavailable_is_reported_not_retried_by_the_layer(settings, go_c
     r, m = runner(settings, go_client, fm, wire)
     res = r.run(EDITOR, "notes")
     assert res.status == "succeeded" and res.tool_calls[0].error == "server_rejected"
-    assert fake_go.calls.count(("POST", "/v1/requests")) == 1
+    assert fake_go.calls.count(("POST", "/v1/proposals")) == 1
     assert m.snapshot()["tool_success_rate"] == 0.0
 
 

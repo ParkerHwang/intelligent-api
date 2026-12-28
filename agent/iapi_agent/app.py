@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .approvals import ApprovalError, Ledger, apply_approved, reject as reject_approval
+from .approvals import ApprovalError, Ledger, apply_approved, reconcile, reject as reject_approval
 from .audit import Audit
 from .auth import Role, User, UserStore
 from .config import Settings
@@ -48,7 +48,7 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
     provider = provider or build_provider(settings)
     users = users or UserStore.load(settings.users_file)
     metrics, audit = Metrics(), Audit(settings.audit_log)
-    ledger = ledger or Ledger(settings.ledger_path)
+    ledger = ledger or Ledger(settings.ledger_path, scope=settings.go_url)
     limiter = RateLimiter(settings.rate_limit_per_minute, clock=clock)
     runner = AgentRunner(settings, provider, go, ledger, metrics, audit, clock=clock)
     app.state.metrics, app.state.audit, app.state.ledger, app.state.runner = metrics, audit, ledger, runner
@@ -100,6 +100,16 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
         audit.write("approval_decided", approval=aid, by=user.name, status=a.status)
         return {"id": a.id, "status": a.status, "proposal_id": a.proposal_id, "result": a.result}
 
+    @app.post("/agent/approvals/{aid}/reconcile")
+    def reconcile_approval(aid: int, user: Annotated[User, Depends(current_user)]):
+        need(user, Role.owner, "reconcile_changes", f"/agent/approvals/{aid}/reconcile")
+        try:
+            a = reconcile(ledger, go, metrics, aid, user.name)
+        except ApprovalError as e:
+            raise HTTPException(e.status, e.message)
+        audit.write("approval_reconciled", approval=aid, by=user.name, status=a.status)
+        return {"id": a.id, "status": a.status, "proposal_id": a.proposal_id, "result": a.result}
+
     @app.post("/agent/approvals/{aid}/reject")
     def reject(aid: int, user: Annotated[User, Depends(current_user)]):
         a = ledger.get(aid)
@@ -115,6 +125,8 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
     @app.get("/agent/metrics")
     def get_metrics(user: Annotated[User, Depends(current_user)]):
         need(user, Role.owner, "read_metrics", "/agent/metrics")
-        return metrics.snapshot()
+        snap = metrics.snapshot()
+        snap["audit_write_failures"] = audit.write_failures
+        return snap
 
     return app

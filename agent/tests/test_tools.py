@@ -4,7 +4,7 @@ from conftest import EDITOR, OWNER, VIEWER
 
 from iapi_agent.approvals import Ledger
 from iapi_agent.metrics import Metrics
-from iapi_agent.tools import ProposeArgs, ToolExecutor, allowed, render_request, tools_for
+from iapi_agent.tools import ProposeArgs, ToolExecutor, allowed, go_fields, tools_for
 
 NOTES = {"resource": "notes", "fields": [
     {"name": "title", "type": "string", "required": True, "default": None},
@@ -17,8 +17,16 @@ def ex(go_client, user, ledger=None, metrics=None):
     return ToolExecutor(go_client, user, ledger or Ledger(), metrics or Metrics(), "t1")
 
 
-def test_render_request_matches_go_planner_syntax():
-    assert render_request(ProposeArgs.model_validate(NOTES)) == "create notes with title!, body:text, priority:int=0"
+def test_fields_go_as_json_and_keep_their_exact_defaults(go_client, fake_go):
+    assert go_fields(ProposeArgs.model_validate(NOTES)) == [
+        {"name": "title", "type": "string", "required": True}, {"name": "body", "type": "text"},
+        {"name": "priority", "type": "int", "default": "0"}]
+    drinks = {"resource": "drinks", "fields": [{"name": "drink", "type": "text", "required": False, "default": "tea and coffee"},
+                                               {"name": "hi", "type": "string", "required": False, "default": "Hello."}]}
+    out = ex(go_client, EDITOR).run("propose_change", drinks)
+    assert out.ok
+    sent = fake_go.proposals[1]["proposed"]["fields"]
+    assert [f.get("default") for f in sent] == ["tea and coffee", "Hello."] and len(sent) == 2
 
 
 def test_roles_see_only_their_tools():
@@ -32,7 +40,7 @@ def test_viewer_cannot_propose_and_nothing_reaches_go(go_client, fake_go):
     m = Metrics()
     out = ex(go_client, VIEWER, metrics=m).run("propose_change", NOTES)
     assert not out.ok and out.error_kind == "not_permitted"
-    assert ("POST", "/v1/requests") not in fake_go.calls
+    assert ("POST", "/v1/proposals") not in fake_go.calls
     assert m.snapshot()["blocked_unauthorized"] == 1
 
 
@@ -44,14 +52,14 @@ def test_bad_arguments_are_rejected_before_the_server(go_client, fake_go):
         {"resource": "notes", "fields": []},  # no fields
         {"resource": "notes", "fields": NOTES["fields"], "drop_table": True},  # unknown key
         {"resource": "notes", "fields": [{"name": "x", "type": "int", "required": "yes", "default": None}]},  # wrong JSON type
-        {"resource": "notes", "fields": [{"name": "x", "type": "text", "required": False, "default": "a, b=c"}]},  # injection into the one-line request
+        {"resource": "notes", "fields": [{"name": "x", "type": "text", "required": False, "default": "a" * 201}]},  # too long
         "{not json",
         ["not", "an", "object"],
     ]
     for b in bad:
         out = e.run("propose_change", b)
         assert not out.ok and out.error_kind == "invalid_arguments", b
-    assert ("POST", "/v1/requests") not in fake_go.calls
+    assert ("POST", "/v1/proposals") not in fake_go.calls
 
 
 def test_unknown_tool(go_client):

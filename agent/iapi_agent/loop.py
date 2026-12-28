@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 
-from .approvals import Ledger
+from .approvals import Ledger, cancel_for_task
 from .audit import Audit
 from .auth import User
 from .config import Settings
-from .goclient import GoClient, GoError, GoUnavailable
+from .goclient import GoBadResponse, GoClient, GoError, GoUnavailable
 from .metrics import Metrics
 from .providers import DONE, TOOL_CALLS, ModelError, Provider, ToolResult
 from .tools import ToolExecutor, tools_for
@@ -50,6 +51,7 @@ class TaskResult:
     output_tokens: int = 0
     tool_calls: list[ToolLog] = field(default_factory=list)
     approvals_requested: list[int] = field(default_factory=list)
+    approvals_cancelled: list[int] = field(default_factory=list)
     data_unchanged_after_failure: bool | None = None
     duration_ms: float = 0.0
 
@@ -71,12 +73,14 @@ class AgentRunner:
                          provider=self.provider.name, model=self.provider.model, message_chars=len(message))
         try:
             before = self.go.state()
-        except (GoError, GoUnavailable):
+        except (GoError, GoUnavailable, GoBadResponse):
             before = None
         try:
             self._loop(user, message, res, t0)
         finally:
             if res.status == "failed":
+                # Half-done work is never applied later: withdraw what this task asked for.
+                res.approvals_cancelled = cancel_for_task(self.ledger, self.metrics, res.approvals_requested)
                 res.data_unchanged_after_failure = self._unchanged(before)
                 self.metrics.inc("tasks_failed")
                 self.metrics.inc(f"task_failed:{res.failure}")
@@ -94,10 +98,12 @@ class AgentRunner:
         specs = tools_for(user.role)
         conv = self.provider.start(SYSTEM_PROMPT, message,
                                    [{"name": t.name, "description": t.description, "schema": t.schema} for t in specs])
-        ex = ToolExecutor(self.go, user, self.ledger, self.metrics, res.task_id)
+        left = lambda: self.s.task_deadline_s - (self.clock() - t0)  # noqa: E731
+        ex = ToolExecutor(self.go, user, self.ledger, self.metrics, res.task_id, time_left=left)
         res.approvals_requested = ex.approvals_requested  # same list, filled as the loop runs
+        failed_calls: set[str] = set()
         for _ in range(self.s.max_steps):
-            remaining = self.s.task_deadline_s - (self.clock() - t0)
+            remaining = left()
             if remaining <= 0:
                 res.failure = "deadline"
                 return
@@ -114,6 +120,9 @@ class AgentRunner:
             res.output_tokens += turn.output_tokens
             self.metrics.inc("model_input_tokens", turn.input_tokens)
             self.metrics.inc("model_output_tokens", turn.output_tokens)
+            if left() <= 0:  # the answer came too late: neither accept it nor run its tools
+                res.failure = "deadline"
+                return
             if turn.end == DONE:
                 res.status, res.answer = "succeeded", turn.text
                 return
@@ -127,7 +136,19 @@ class AgentRunner:
                 return
             results = []
             for call in turn.tool_calls:
+                if left() <= 0:
+                    res.failure = "deadline"
+                    return
+                key = call.name + ":" + (call.arguments if isinstance(call.arguments, str)
+                                         else json.dumps(call.arguments, sort_keys=True, default=str))
+                if key in failed_calls:
+                    # The same call already failed in this task: stop instead of looping on it.
+                    self.metrics.inc("repeated_failing_calls")
+                    res.failure = "repeated_failing_call"
+                    return
                 out = ex.run(call.name, call.arguments)
+                if not out.ok:
+                    failed_calls.add(key)
                 res.tool_calls.append(ToolLog(call.name, out.ok, out.error_kind))
                 results.append(ToolResult(call.id, out.content, not out.ok))
             conv.add_tool_results(results)
@@ -139,7 +160,7 @@ class AgentRunner:
             return None
         try:
             after = self.go.state()
-        except (GoError, GoUnavailable):
+        except (GoError, GoUnavailable, GoBadResponse):
             self.metrics.inc("failure_state_unchecked")
             return None
         self.metrics.inc("failures_checked")

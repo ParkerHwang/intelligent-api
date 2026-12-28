@@ -66,3 +66,19 @@ func TestDefaultsAreQuoted(t *testing.T) {
 		t.Fatalf("ddl: %s", ddl)
 	}
 }
+
+func TestSQLKeyWordsAreRefused(t *testing.T) {
+	for _, c := range []Contract{
+		{Resource: "order", Version: 1, Fields: []Field{{Name: "a", Type: TypeText}}},
+		{Resource: "orders", Version: 1, Fields: []Field{{Name: "user", Type: TypeText}}},
+		{Resource: "orders", Version: 1, Fields: []Field{{Name: "check", Type: TypeBool}}},
+	} {
+		if err := c.Validate(); err == nil {
+			t.Errorf("%+v: want an error", c)
+		}
+	}
+	ok := Contract{Resource: "orders", Version: 1, Fields: []Field{{Name: "order_no", Type: TypeText}, {Name: "users", Type: TypeInt}}}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
