@@ -36,6 +36,9 @@ eval "$(./scripts/local-postgres.sh | grep ^export)"   # synthetic data only, ke
 go run ./cmd/intelligent-api    # 127.0.0.1:8787; writes ~/.intelligent-api/admin-token (0600)
 ```
 
+Wait until it prints `listening on http://127.0.0.1:8787`: step 2 reads the
+admin token that the server writes when it starts.
+
 **2. Install the agent layer and make two keys** (terminal 2, in the same
 `intelligent-api` folder). No model SDK and no model key are needed.
 
