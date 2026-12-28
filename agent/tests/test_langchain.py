@@ -202,3 +202,50 @@ def test_odd_arguments_from_a_direct_call_never_block_finish(go_client):
     fin.start()
     fin.join(2)
     assert not fin.is_alive() and t._inflight == 0
+
+
+def test_late_request_after_finish_is_refused_by_the_record(go_client):
+    """Astra on #6 c4316ec: request_apply and a slow read in parallel, finish(False), the
+    approval registered late, then the owner approves. The record itself now refuses the late
+    request (the task is recorded as failed), so there is nothing to approve."""
+    import threading
+
+    from iapi_agent.approvals import ApprovalError, apply_approved
+
+    led = Ledger()
+    t = LangChainTask(go_client, EDITOR, led)
+    tools = by_name(t.tools)
+    p = json.loads(tools["propose_change"].invoke(NOTES))
+    entered, release = threading.Event(), threading.Event()
+    real_request = led.request
+
+    def late_request(*a, **kw):
+        entered.set()
+        release.wait(5)  # the task fails before this request reaches the record
+        return real_request(*a, **kw)
+    led.request = late_request
+    out = {}
+    th = threading.Thread(target=lambda: out.update(r=tools["request_apply"].invoke(
+        {"proposal_id": p["id"], "summary": "notes"})))
+    th.start()
+    assert entered.wait(5)
+    fin = threading.Thread(target=lambda: t.finish(ok=False))
+    fin.start()
+    fin.join(0.3)
+    release.set()
+    th.join(5)
+    fin.join(5)
+    assert "has failed" in out["r"] and led.list() == []
+    led.request = real_request
+    # and an approval made before the failure cannot be claimed after it
+    led2 = Ledger()
+    t2 = LangChainTask(go_client, EDITOR, led2)
+    tools2 = by_name(t2.tools)
+    p2 = json.loads(tools2["propose_change"].invoke({"resource": "tags", "fields": NOTES["fields"]}))
+    a2 = json.loads(tools2["request_apply"].invoke({"proposal_id": p2["id"], "summary": "tags"}))
+    t2.finish(ok=False)
+    try:
+        apply_approved(led2, go_client, Metrics(), a2["approval_id"], "owner")
+        raise AssertionError("an owner approved a failed task's approval")
+    except ApprovalError as e:
+        assert e.status == 409

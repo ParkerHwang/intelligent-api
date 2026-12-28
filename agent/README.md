@@ -136,9 +136,12 @@ own task id, the user looked up again on every call (pass a function), a call
 limit (30) and a deadline (300 s), a stop when the same failing call repeats,
 one propose at a time per process, an audit line per call, and withdrawing
 the task's approvals when the `with` block raises (or `finish(ok=False)`);
-`finish` lets no new call start and waits for calls already running, so an
-approval still being recorded is withdrawn too; approvals already known are
-withdrawn at once, before it waits.
+`finish(ok=False)` records the task as failed in the approval record itself
+(SQLite), which in one transaction withdraws its pending approvals; from then
+on the record refuses a late request from that task and an owner's claim of
+its approvals, so no order of a running request, the task's end and an
+owner's approve can apply half-done work (checked in every order in
+`tests/test_interleavings.py`). It then waits for calls still running.
 What it cannot see stays the LangChain runner's job: the model's own retries
 and timeouts, its step count, and whether the run as a whole succeeded. It is
 a tool adapter, tested with `langchain-core` only, not with a LangChain model
@@ -224,7 +227,7 @@ actors on one approval (approve with reconcile, a second approve or a reject; tw
 reconciles), with Go's apply split into "holds the row lock" and "commits", and with a
 lost apply answer, content changed before the run, or a third actor that changes the content at any step. A small scheduler stops
 each actor before every Go call and every record write and a depth-first search runs
-every order of each two-actor pair, and approve + reconcile + content change bounded to 2 preemptions (200 orders; not exhaustive): 5,027 orders in all (counted 2026-12-28), checked against one invariant (Go
+every order of each two-actor pair, approve + reconcile + content change bounded to 2 preemptions (200 orders; not exhaustive), and a failed task's late request, its end and an owner's approve in every order: 5,158 orders in all (counted 2026-12-28), checked against one invariant (Go
 applies at most once, never changed content, the record agrees with Go or is still
 undecided, metrics count once). It found the order Astra reported in review round 5 in
 the code before that fix, and a planted bug, which a test also checks. It covers one

@@ -156,6 +156,18 @@ class SteppedLedger(Ledger):
         self.sched_ref[0].point(f"record {a[1]}->{a[2]}")
         return super().transition(*a, **kw)
 
+    def claim(self, *a, **kw):
+        self.sched_ref[0].point("record pending->applying (claim)")
+        return super().claim(*a, **kw)
+
+    def request(self, *a, **kw):
+        self.sched_ref[0].point("record request")
+        return super().request(*a, **kw)
+
+    def fail_task(self, *a, **kw):
+        self.sched_ref[0].point("record task failed")
+        return super().fail_task(*a, **kw)
+
     def decide(self, *a, **kw):
         self.sched_ref[0].point(f"record ->{a[2]}")
         return super().decide(*a, **kw)
@@ -168,7 +180,18 @@ def tamper(ledger, go, metrics, aid):
     prop["proposed"] = {**prop["proposed"], "fields": prop["proposed"]["fields"] + [{"name": "sneaky", "type": "text"}]}
 
 
+def late_request(ledger, go, metrics, aid):
+    """The task's request_apply, still running when the task fails (Astra on #6)."""
+    ledger.request(1, "editor", "notes", "t1")
+
+
+def task_fails(ledger, go, metrics, aid):
+    ledger.fail_task("t1")
+
+
 ACTORS = {
+    "late_request": late_request,
+    "task_fails": task_fails,
     "tamper": tamper,
     "approve": lambda l, g, m, aid: apply_approved(l, g, m, aid, "owner"),
     "approve2": lambda l, g, m, aid: apply_approved(l, g, m, aid, "owner"),
@@ -177,7 +200,7 @@ ACTORS = {
 }
 
 
-def one_run(plan, actors, *, tamper=False, lose=False, start_unknown=False):
+def one_run(plan, actors, *, tamper=False, lose=False, start_unknown=False, requested=True):
     ref = [None]
     go = SteppedGo(ref)
     client = LossyClient(go, ref)
@@ -187,8 +210,10 @@ def one_run(plan, actors, *, tamper=False, lose=False, start_unknown=False):
     p = client.propose_fields("notes", FIELDS)
     ledger.track(Tracked(p["id"], "notes", p["status"], "editor",
                          {k: p[k] for k in ("kind", "from_version", "added", "proposed", "content_sha256") if k in p}))
-    a, _, refusal = ledger.request(p["id"], "editor", "notes", "t1")
-    assert refusal is None
+    a = None
+    if requested:
+        a, _, refusal = ledger.request(p["id"], "editor", "notes", "t1")
+        assert refusal is None
     if start_unknown:
         ledger.transition(a.id, "pending", "unknown", "owner")
     if tamper:
@@ -200,17 +225,26 @@ def one_run(plan, actors, *, tamper=False, lose=False, start_unknown=False):
     def wrap(fn):
         def run():
             try:
-                fn(ledger, client, metrics, a.id)
+                fn(ledger, client, metrics, 1)  # the first (only) approval of the run
             except ApprovalError:
                 pass  # a 409 or 404 to the losing caller is a correct answer
         return run
     sched.run({n: wrap(ACTORS[n]) for n in actors})
-    return sched, go, ledger.get(a.id), metrics.snapshot()
+    return sched, go, ledger.get(1), metrics.snapshot()
 
 
-def check(go, final, m, *, tamper):
+def check(go, final, m, *, tamper, failed=False):
     gst = go.proposals[1]["status"]
+    if final is None:  # the request was refused: nothing may have been applied
+        assert go.applies == 0 and failed
+        return
     st = final.status
+    if failed:
+        # A failed task leaves no approval an owner could still approve. One the owner claimed
+        # before the task failed may go on (it was approved in time).
+        assert st != "pending", st
+        if st == "cancelled":
+            assert go.applies == 0
     assert go.applies <= 1
     applied = go.contracts.get("notes")
     assert not applied or "sneaky" not in [f["name"] for f in applied["fields"]], "applied content nobody approved"
@@ -246,10 +280,11 @@ def all_orders(actors, max_preemptions=None, **kw):
         seen += 1
         steps = [f"{p}:{lbl}" for p, _, lbl in sched.trace]
         try:
-            check(go, final, m, tamper=kw.get("tamper", False))
+            check(go, final, m, tamper=kw.get("tamper", False), failed="task_fails" in actors)
         except AssertionError as e:
             raise AssertionError(f"invariant broken ({e}) after order:\n  " + "\n  ".join(steps) +
-                                 f"\n  -> record {final.status}, Go {go.proposals[1]['status']}, applies {go.applies}")
+                                 f"\n  -> record {final.status if final else None}, Go {go.proposals[1]['status']}, "
+                                 f"applies {go.applies}")
         for i in range(len(plan), len(sched.trace)):
             pick, enabled, _ = sched.trace[i]
             for alt in enabled:
@@ -260,7 +295,7 @@ def all_orders(actors, max_preemptions=None, **kw):
                         if preemptions(sched.trace[:i]) + extra > max_preemptions:
                             continue
                     stack.append([p for p, _, _ in sched.trace[:i]] + [alt])
-        yield final.status
+        yield final.status if final else None
     assert seen > 1
 
 
@@ -276,6 +311,9 @@ CASES = [
     # Three actors: bounded to 2 preemptions (NOT every order), to keep the file near a minute.
     (("approve", "reconcile", "tamper"), {"max_preemptions": 2}),
     (("reconcile", "tamper"), {"start_unknown": True}),
+    # Astra on #6: a failed task, its late request_apply and the owner's approve, in every order.
+    (("approve", "task_fails"), {}),
+    (("late_request", "task_fails", "approve"), {"requested": False}),
 ]
 
 
@@ -290,6 +328,8 @@ def test_every_order_keeps_record_and_go_in_agreement(actors, kw):
     # Something real happens in some order, so the search is not vacuous.
     if not kw.get("tamper") and "reject" not in actors:
         assert "applied" in finals
+    if "task_fails" in actors:  # some orders are refused or withdrawn by the record itself
+        assert {"cancelled", None} & set(finals), set(finals)
     if kw.get("tamper"):
         assert set(finals) <= {"failed", "applying", "unknown"}
     if "tamper" in actors:  # some orders apply before the change, some refuse after it

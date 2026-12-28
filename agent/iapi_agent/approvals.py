@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS approvals (
   task_id TEXT, created_at REAL NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_approval ON approvals(scope, proposal_id)
   WHERE status IN ('pending', 'applying', 'unknown');
+CREATE TABLE IF NOT EXISTS failed_tasks (
+  scope TEXT NOT NULL, task_id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (scope, task_id));
 """)
         self._db.execute(f"PRAGMA user_version={int(SCHEMA_VERSION)}")
 
@@ -135,6 +137,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_open_approval ON approvals(scope, proposal
                 if p["status"] != "needs_confirmation":
                     self._db.execute("COMMIT")
                     return None, False, f"proposal {pid} has status {p['status']!r} and cannot be applied"
+                if task_id and self._db.execute("SELECT 1 FROM failed_tasks WHERE scope=? AND task_id=?",
+                                                (self.scope, task_id)).fetchone():
+                    self._db.execute("COMMIT")
+                    return None, False, "the task that asked for this has failed"
                 created = self._db.execute(
                     "INSERT OR IGNORE INTO approvals (scope, proposal_id, resource, requested_by, summary, change, "
                     "task_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -146,6 +152,41 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_open_approval ON approvals(scope, proposal
                 self._db.execute("ROLLBACK")
                 raise
         return _approval(r), created, None
+
+    def fail_task(self, task_id: str) -> list[int]:
+        """Records a task as failed and withdraws its pending approvals, in one transaction.
+        From then on the record itself refuses a new request from that task (request) and an
+        owner's claim of its approvals (claim), so no order of a late request, the task's end
+        and an owner's approve can apply half-done work. Returns the ids withdrawn."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute("INSERT OR IGNORE INTO failed_tasks VALUES (?,?,?)", (self.scope, task_id, time.time()))
+                ids = [r["id"] for r in self._db.execute(
+                    "SELECT id FROM approvals WHERE scope=? AND task_id=? AND status='pending'", (self.scope, task_id))]
+                for aid in ids:
+                    self._db.execute("UPDATE approvals SET status='cancelled', decided_by='agent', result=? "
+                                     "WHERE id=? AND status='pending'",
+                                     (json.dumps({"note": "the task that asked for it failed"}), aid))
+                    self._db.execute("UPDATE proposals SET status='cancelled' WHERE scope=? AND proposal_id="
+                                     "(SELECT proposal_id FROM approvals WHERE id=?)", (self.scope, aid))
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return ids
+
+    def claim(self, aid: int, by: str) -> bool:
+        """pending -> applying for an owner's approve, only if the task that asked for it has
+        not failed (checked in the same statement)."""
+        return self._exec("UPDATE approvals SET status='applying', decided_by=?, result='{}' "
+                          "WHERE id=? AND scope=? AND status='pending' AND NOT EXISTS "
+                          "(SELECT 1 FROM failed_tasks f WHERE f.scope=approvals.scope AND f.task_id=approvals.task_id)",
+                          (by, aid, self.scope)) == 1
+
+    def task_failed(self, task_id: str | None) -> bool:
+        return bool(task_id) and self._one("SELECT 1 FROM failed_tasks WHERE scope=? AND task_id=?",
+                                           (self.scope, task_id)) is not None
 
     def get(self, aid: int) -> Approval | None:
         r = self._one("SELECT * FROM approvals WHERE id=? AND scope=?", (aid, self.scope))
@@ -213,8 +254,12 @@ def apply_approved(ledger: Ledger, go: GoClient, metrics: Metrics, aid: int, own
     if a is None:
         raise ApprovalError(404, "no such approval")
     # Claim it first: only one caller can move pending -> applying, and a reject can no longer win.
-    if not ledger.transition(aid, "pending", "applying", owner):
-        raise ApprovalError(409, f"approval is already {ledger.get(aid).status}")  # type: ignore[union-attr]
+    if not ledger.claim(aid, owner):
+        now = ledger.get(aid)
+        if now.status == "pending" and ledger.task_failed(now.task_id):  # type: ignore[union-attr]
+            ledger.fail_task(now.task_id)  # type: ignore[union-attr]
+            raise ApprovalError(409, "the task that asked for this approval failed; it was withdrawn, nothing applied")
+        raise ApprovalError(409, f"approval is already {now.status}")  # type: ignore[union-attr]
     try:
         before = go.state()
     except (GoError, GoUnavailable, GoBadResponse):
