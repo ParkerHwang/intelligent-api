@@ -15,7 +15,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=9.2,<10"]
+test = ["pytest>=9.2,<10", "langchain-core>=1.9,<2"]
+langchain = ["langchain-core>=1.9,<2"]
 
 [project.scripts]
 iapi-agent = "iapi_agent.cli:main"

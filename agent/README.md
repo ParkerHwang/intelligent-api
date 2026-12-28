@@ -52,6 +52,7 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | Part | Status |
 |---|---|
 | FastAPI app, roles, rate limit, approvals, metrics, audit log | **Real**, tested |
+| LangChain adapter (`langchain_tools.py`) | **Real**, tested with `langchain-core` (no LangChain model) |
 | MCP front door (`iapi-agent mcp`) | **Real**, tested in-process and as a stdio subprocess with the official MCP client |
 | Tool executor and argument validation | **Real**, tested |
 | Go server + PostgreSQL in integration tests and the bench | **Real** (Go side runs its `mock` planner) |
@@ -108,6 +109,14 @@ Client config (the usual `mcpServers` shape; adapt to your client):
   "command": "iapi-agent", "args": ["mcp"],
   "env": {"IAPI_AGENT_KEY": "<the codex key>"}}}}
 ```
+
+## LangChain adapter
+
+`iapi_agent.langchain_tools.langchain_tools(go, user, ledger)` returns the
+same tools as LangChain `StructuredTool`s for an existing LangChain agent.
+They run through the same executor, with the role of the bound user; the
+JSON schema is passed as-is, so LangChain does not coerce arguments first.
+Install with `pip install -e 'agent[langchain]'`.
 
 ## Endpoints
 
