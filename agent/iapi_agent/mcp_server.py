@@ -44,7 +44,7 @@ def build_server(go: GoClient, user: User | Callable[[], User | None], ledger: L
     who = user if callable(user) else (lambda: user)
     session = "mcp-" + uuid.uuid4().hex[:8]
     limiter = RateLimiter(calls_per_minute, **({"clock": clock} if clock else {}))
-    one_propose = threading.Semaphore(1)  # proposals may run a paid planner: one at a time
+    one_propose = threading.Semaphore(1)  # one proposal at a time: each takes a Go advisory lock and a DB transaction
 
     async def list_tools(ctx, params) -> types.ListToolsResult:
         u = who()

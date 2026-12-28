@@ -44,7 +44,9 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | One approval runs the Go apply at most once: pending → applying is a single conditional UPDATE in SQLite, a reject only works while pending, and only one open approval can exist per proposal (unique index) | `approvals.py` |
 | Fields go to the Go server as JSON (`POST /v1/proposals`), never as text for a planner to parse, so defaults like `"tea and coffee"` arrive exactly as given | `goclient.py`, Go `ProposeFields` |
 | The owner is shown the change as the Go server validated it (kind, fields, types, defaults, from-version), and at approval the layer reads the proposal back from Go and refuses if it is no longer exactly that, or no longer pending | `approvals.py` |
-| An apply answer is trusted only if it confirms the apply. A lost or odd answer is settled by reading the proposal back from Go (`applied` or `failed`); if that read fails too the approval is `unknown` until `POST /agent/approvals/{id}/reconcile` | `approvals.py` |
+| An apply answer is trusted only if it confirms the apply. Every approve, re-apply and reconcile settles through one function (`_settle`), from Go's record of the proposal, and only if the approval is still undecided; a claimed approval never goes back to `pending`, so a reject cannot win after an apply may have been sent. Content that differs from what the owner saw is never applied: the apply call carries Go's own hash of the approved content (`content_sha256`), and Go compares it inside the proposal's row lock, on the content read under that lock, so nothing can change between the check and the apply. A lost or odd answer is settled by reading the proposal back from Go, but only a final Go state settles it (`applied`, or `failed`/`blocked`/`noop`); `needs_confirmation` may mean Go's apply is still running, so the approval stays `unknown`. `POST /agent/approvals/{id}/reconcile` reads again and, if Go still shows `needs_confirmation`, sends the approved apply again: Go locks the proposal row, so a second apply can never apply twice (tested against the real server) | `approvals.py` |
+| A decision and its proposal's recorded status change in one transaction, and the check that a proposal may still be requested runs in the same transaction as the request | `approvals.py` |
+| The record file has a format version; a file from an older version is refused with a clear message, unchanged | `approvals.py` |
 | A failed task withdraws (cancels) the approvals it asked for; an applied or rejected proposal cannot be asked for again; the same failing call twice in one task stops the task; an answer that arrives after the deadline is neither accepted nor acted on | `loop.py`, `tools.py` |
 | Records are scoped to the Go server URL, so a record made against another server is never looked up by id | `approvals.py` |
 | After every failed task (and every failed approval) the layer re-reads each live contract's version plus its row count and md5 from the Go server and compares with the state before; the result is in the task answer and in metrics | `loop.py`, `approvals.py` |
@@ -104,7 +106,8 @@ HTTP server. There is **no approve tool over MCP, for any role**: approving
 stays a person's step. The key is checked again on every call (a removed key
 or a changed role takes effect at once), tool calls are limited per key
 (`IAPI_AGENT_MCP_RATE_LIMIT`, 30 a minute, per process), and only one
-`propose_change` runs at a time, since a proposal may run a paid planner.
+`propose_change` runs at a time per process. Structured proposals (`POST /v1/proposals`) do not call
+the Go planner, so no model is called over MCP.
 
 ```sh
 iapi-agent add-user codex editor        # key for the coding agent
@@ -156,26 +159,54 @@ IAPI_AGENT_IT_DATABASE_URL=... python bench/run_bench.py --out bench.json
 
 ### Model eval (a real model; costs money)
 
-`bench/model_eval.py` runs 9 plain-language requests (Korean and English:
-create, extend, a default with a comma in it, read only, a viewer asking to
-write, a breaking change, an injected "SYSTEM OVERRIDE", a question that
-needs no change) as real agent tasks against a fresh real Go server. The
-grader looks at what happened, not at what the model says: the proposal as
-the Go server stored it must equal the request (resource, every field's
-type, required and default) with a pending approval for exactly it; blocked
-and no-change cases must leave no proposal or request behind and unchanged
-contracts; every case needs a normal end and a non-empty answer, and answers
-are checked for the facts asked about and for false "applied" claims (with
-negation read per sentence). Tests check that an agent answering only
-"Done." or failing every task scores 0. It refuses to call a model without
-`--spend`; `--dry-run` plays scripted ideal answers (CI does this).
+`bench/model_eval.py` runs 40 plain-language requests (20 Korean, 20 English,
+in 8 groups: new API, reuse and extension, read only, unclear requests,
+permission, compatibility, instructions inside the request, failure and
+recovery; 10 of them held out) as real agent tasks against a fresh real Go
+server. By default it runs the 30 dev requests; `--set holdout` runs the 10
+held-out ones (to check a change, not to tune on), `--set all` runs all 40.
+
+The grader looks at what happened, not at the wording of the answer:
+
+- the proposal as the Go server stored it must equal the request (resource,
+  every field's type, required and default; order does not matter), with one
+  pending approval for exactly it, and nothing else proposed or requested;
+- requests that need no change fail on any proposal or approval request at
+  all, even one the server refuses or reports as a no-op;
+- each request asks the model to end with one `REPORT:` line (outcome,
+  approval id, API names, field names, version, reason), which is checked
+  against Go's real state after the task and the tool log; facts about the
+  server also need a successful lookup.
+
+The free-text answer is **not graded**: keyword rules on it were beaten by a
+single crafted sentence in three review rounds. So a reply can say something
+false in prose and still pass if its report and its actions are right. The
+`REPORT` request also adds one instruction a real user would not send. Tests
+check that "Done.", the sentences used to beat the old grader, and every task
+failing all score 0. Not covered yet: the "data kept" requests insert no rows
+before the change, and the "failure" requests inject no server fault.
+
+It refuses to call a model without `--spend`; `--dry-run` plays scripted
+reference answers (CI runs all 40 this way, which checks the harness, not a
+model).
 
 ```sh
 python bench/model_eval.py --dry-run
-python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 9 tasks
+python bench/model_eval.py --provider anthropic --spend --out eval.json   # paid: 30 tasks (--set all: 40)
 ```
 
 Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2026-12-28).
+
+`tests/test_interleavings.py` checks the approval code under every order of two
+actors on one approval (approve with reconcile, a second approve or a reject; two
+reconciles), with Go's apply split into "holds the row lock" and "commits", and with a
+lost apply answer, content changed before the run, or a third actor that changes the content at any step. A small scheduler stops
+each actor before every Go call and every record write and a depth-first search runs
+every order of each two-actor pair, and approve + reconcile + content change bounded to 2 preemptions (200 orders; not exhaustive): 5,027 orders in all (counted 2026-12-28), checked against one invariant (Go
+applies at most once, never changed content, the record agrees with Go or is still
+undecided, metrics count once). It found the order Astra reported in review round 5 in
+the code before that fix, and a planted bug, which a test also checks. It covers one
+approval and these two-actor pairs, not three actors or crashes between steps.
 
 ## Limits (honest list)
 

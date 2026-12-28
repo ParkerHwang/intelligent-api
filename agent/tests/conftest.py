@@ -18,6 +18,10 @@ ADMIN_TOKEN = "go-admin-token-SHOULD-NEVER-REACH-A-MODEL"
 KEYS = {"owner": "key-owner", "editor": "key-editor", "viewer": "key-viewer", "editor2": "key-editor2"}
 
 
+def content_hash(proposed: dict) -> str:
+    return hashlib.sha256(json.dumps(proposed, sort_keys=True).encode()).hexdigest()
+
+
 class FakeGo:
     def __init__(self):
         self.contracts: dict[str, dict] = {}
@@ -28,6 +32,11 @@ class FakeGo:
         self.fail: set[str] = set()
         self.calls: list[tuple[str, str]] = []
         self.applies = 0
+        # Like Go: one apply per proposal at a time (row lock), status changes at commit.
+        import threading
+        self._apply_lock = threading.Lock()
+        self.slow_apply: threading.Event | None = None
+        self.apply_started = threading.Event()
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -60,12 +69,16 @@ class FakeGo:
             if prop is None:
                 return httpx.Response(404, json={"error": "not found"})
             keep = ("id", "resource", "kind", "status", "from_version", "proposed", "reasons")
-            return httpx.Response(200, json={k: prop[k] for k in keep if k in prop})
+            out = {k: prop[k] for k in keep if k in prop}
+            if "proposed" in prop:
+                out["content_sha256"] = content_hash(prop["proposed"])
+            return httpx.Response(200, json=out)
         m = re.fullmatch(r"/v1/proposals/(\d+)/apply", p)
         if m:
             if "apply_empty_200" in self.fail:
                 return httpx.Response(200, json={})
-            r = self._apply(int(m.group(1)))
+            want = (json.loads(req.content) if req.content else {}).get("content_sha256")
+            r = self._apply(int(m.group(1)), want)
             if "apply_lost" in self.fail:
                 raise httpx.ReadTimeout("answer lost after the apply ran", request=req)
             return r
@@ -92,18 +105,31 @@ class FakeGo:
                                 proposed={"resource": res, "version": cur["version"] + 1, "fields": cur["fields"] + added},
                                 message=f"{res!r} already exists (v{cur['version']}). Extend it?")
         self.proposals[pid] = prop
-        return httpx.Response(201, json=prop)
+        out = dict(prop)
+        if "proposed" in prop:
+            out["content_sha256"] = content_hash(prop["proposed"])
+        return httpx.Response(201, json=out)
 
-    def _apply(self, pid: int) -> httpx.Response:
+    def _apply(self, pid: int, want: str | None = None) -> httpx.Response:
+        with self._apply_lock:
+            self.apply_started.set()
+            if self.slow_apply is not None:
+                self.slow_apply.wait(5)
+            return self._apply_locked(pid, want)
+
+    def _apply_locked(self, pid: int, want: str | None = None) -> httpx.Response:
         prop = self.proposals.get(pid)
         if prop is None:
             return httpx.Response(404, json={"error": "not found"})
         if prop["status"] != "needs_confirmation":
             return httpx.Response(409, json={"error": "proposal is not pending"})
+        if want and content_hash(prop["proposed"]) != want:  # like Go: compared under the row lock
+            return httpx.Response(409, json={"error": "the proposal's content is not the one approved; nothing applied"})
         if "apply_500" in self.fail:
             return httpx.Response(500, json={"error": "internal"})
         cur = self.contracts.get(prop["resource"])
         if (cur["version"] if cur else None) != prop.get("from_version"):
+            prop["status"] = "failed"  # like Go: a failed apply marks the proposal failed
             return httpx.Response(409, json={"error": "resource changed since this proposal was made; ask again"})
         self.contracts[prop["resource"]] = prop["proposed"]
         prop["status"] = "applied"

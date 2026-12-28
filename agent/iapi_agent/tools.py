@@ -190,21 +190,18 @@ class ToolExecutor:
     def _propose_change(self, a: ProposeArgs) -> ToolOutcome:
         p = self.go.propose_fields(a.resource, go_fields(a), timeout=self.time_left())
         # What the owner will see and approve: the change as the Go server validated it.
-        change = {k: p[k] for k in ("kind", "from_version", "added", "proposed", "reasons", "message") if k in p}
+        change = {k: p[k] for k in ("kind", "from_version", "added", "proposed", "reasons", "message", "content_sha256")
+                  if k in p}
         self.ledger.track(Tracked(proposal_id=int(p["id"]), resource=p["resource"], status=p["status"],
                                   created_by=self.user.name, change=change))
         keep = ("id", "resource", "kind", "status", "reused_existing", "from_version", "added", "reasons", "message")
         return ToolOutcome(True, json.dumps({k: p[k] for k in keep if k in p}, ensure_ascii=False))
 
     def _request_apply(self, a: RequestApplyArgs) -> ToolOutcome:
-        t = self.ledger.proposal(a.proposal_id)
-        if t is None or t.created_by != self.user.name:
+        appr, created, refusal = self.ledger.request(a.proposal_id, self.user.name, a.summary, self.task_id)
+        if refusal:
             self.metrics.inc("apply_request_refused")
-            return _err("refused", "you can only ask to apply a proposal you made through this agent; nothing was done")
-        if t.status != "needs_confirmation":
-            self.metrics.inc("apply_request_refused")
-            return _err("refused", f"proposal {t.proposal_id} has status {t.status!r} and cannot be applied; nothing was done")
-        appr, created = self.ledger.request(t, self.user.name, a.summary, self.task_id)
+            return _err("refused", refusal + "; nothing was done")
         if created:
             self.metrics.inc("approvals_requested")
             self.approvals_requested.append(appr.id)

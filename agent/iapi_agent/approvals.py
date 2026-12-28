@@ -23,6 +23,7 @@ from .goclient import GoBadResponse, GoClient, GoError, GoUnavailable
 from .metrics import Metrics
 
 OPEN = ("pending", "applying", "unknown")
+SCHEMA_VERSION = 2  # 1 (f2950ad, no user_version set) had no scope, change or task_id
 
 
 @dataclass
@@ -66,6 +67,14 @@ class Ledger:
                 os.close(os.open(p, os.O_WRONLY | os.O_CREAT, 0o600))
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None, timeout=10)
         self._db.row_factory = sqlite3.Row
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        has_tables = self._db.execute("SELECT count(*) FROM sqlite_master WHERE name='approvals'").fetchone()[0]
+        if has_tables and version != SCHEMA_VERSION:
+            self._db.close()
+            raise RuntimeError(
+                f"{path} was written by an older iapi-agent (approval record format {version}, this version needs "
+                f"{SCHEMA_VERSION}). Nothing was changed. Settle or note its pending approvals, then move the file "
+                f"aside (or set IAPI_AGENT_DB to a new path) and start again.")
         self._db.executescript("""
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS proposals (
@@ -79,6 +88,7 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_approval ON approvals(scope, proposal_id)
   WHERE status IN ('pending', 'applying', 'unknown');
 """)
+        self._db.execute(f"PRAGMA user_version={int(SCHEMA_VERSION)}")
 
     # One connection shared by threads: run and read each statement under the lock.
     def _exec(self, sql: str, args: tuple = ()) -> int:
@@ -109,26 +119,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_open_approval ON approvals(scope, proposal
                       (self.scope, pid))
         return _approval(r) if r else None
 
-    def request(self, t: Tracked, user: str, summary: str, task_id: str | None = None) -> tuple[Approval, bool]:
-        """Returns (approval, created). An open approval for the same proposal is reused.
-
-        Insert and read back run in one IMMEDIATE transaction, so another process cannot
-        decide the approval in between."""
+    def request(self, pid: int, user: str, summary: str, task_id: str | None = None
+                ) -> tuple[Approval | None, bool, str | None]:
+        """Returns (approval, created, refusal). The check that the proposal is this user's and
+        still applicable, the insert and the read back run in one IMMEDIATE transaction, so no
+        decision (in this or another process) can land in between. An open approval for the
+        same proposal is reused."""
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                p = self._db.execute("SELECT * FROM proposals WHERE scope=? AND proposal_id=?", (self.scope, pid)).fetchone()
+                if p is None or p["created_by"] != user:
+                    self._db.execute("COMMIT")
+                    return None, False, "you can only ask to apply a proposal you made through this agent"
+                if p["status"] != "needs_confirmation":
+                    self._db.execute("COMMIT")
+                    return None, False, f"proposal {pid} has status {p['status']!r} and cannot be applied"
                 created = self._db.execute(
                     "INSERT OR IGNORE INTO approvals (scope, proposal_id, resource, requested_by, summary, change, "
                     "task_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                    (self.scope, t.proposal_id, t.resource, user, summary, json.dumps(t.change), task_id,
-                     time.time())).rowcount == 1
+                    (self.scope, pid, p["resource"], user, summary, p["change"], task_id, time.time())).rowcount == 1
                 r = self._db.execute("SELECT * FROM approvals WHERE scope=? AND proposal_id=? "
-                                     "AND status IN ('pending','applying','unknown')", (self.scope, t.proposal_id)).fetchone()
+                                     "AND status IN ('pending','applying','unknown')", (self.scope, pid)).fetchone()
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-        return _approval(r), created
+        return _approval(r), created, None
 
     def get(self, aid: int) -> Approval | None:
         r = self._one("SELECT * FROM approvals WHERE id=? AND scope=?", (aid, self.scope))
@@ -151,6 +168,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_open_approval ON approvals(scope, proposal
                           (to, by, json.dumps(result or {}), aid, self.scope, *frm)) == 1
 
 
+    def decide(self, aid: int, frm: str | tuple[str, ...], to: str, by: str | None, result: dict | None = None,
+               proposal_status: str | None = None) -> bool:
+        """Moves an approval and, in the same transaction, its proposal's recorded status."""
+        frm = (frm,) if isinstance(frm, str) else frm
+        marks = ",".join("?" * len(frm))
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                ok = self._db.execute(f"UPDATE approvals SET status=?, decided_by=COALESCE(?, decided_by), result=? "
+                                      f"WHERE id=? AND scope=? AND status IN ({marks})",
+                                      (to, by, json.dumps(result or {}), aid, self.scope, *frm)).rowcount == 1
+                if ok and proposal_status:
+                    self._db.execute("UPDATE proposals SET status=? WHERE scope=? AND proposal_id="
+                                     "(SELECT proposal_id FROM approvals WHERE id=?)", (proposal_status, self.scope, aid))
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return ok
+
+
 def _approval(r: sqlite3.Row) -> Approval:
     return Approval(id=r["id"], proposal_id=r["proposal_id"], resource=r["resource"], requested_by=r["requested_by"],
                     summary=r["summary"], change=json.loads(r["change"]), status=r["status"],
@@ -164,89 +202,139 @@ class ApprovalError(Exception):
         self.message = message
 
 
+FINAL_FAILED = ("failed", "blocked", "noop")  # Go states in which the proposal will never be applied
+
+
 def apply_approved(ledger: Ledger, go: GoClient, metrics: Metrics, aid: int, owner: str) -> Approval:
+    """The owner's approve. Once claimed, an approval never goes back to pending, so a reject
+    can never win after an apply may have been sent. From there every caller (this one, a
+    reconcile, a retry) settles it the same way, from Go's own record: see _settle."""
     a = ledger.get(aid)
     if a is None:
         raise ApprovalError(404, "no such approval")
     # Claim it first: only one caller can move pending -> applying, and a reject can no longer win.
     if not ledger.transition(aid, "pending", "applying", owner):
         raise ApprovalError(409, f"approval is already {ledger.get(aid).status}")  # type: ignore[union-attr]
-    # The owner approved what they were shown: check Go still holds exactly that, still pending.
-    try:
-        now = go.proposal(a.proposal_id)
-    except (GoError, GoUnavailable, GoBadResponse) as e:
-        ledger.transition(aid, "applying", "pending", None, {"note": f"could not read the proposal back: {_why(e)}"})
-        raise ApprovalError(503, "could not check the proposal on the Go server; nothing applied, try again")
-    if now.get("status") != "needs_confirmation" or now.get("proposed") != a.change.get("proposed"):
-        ledger.transition(aid, "applying", "failed", owner,
-                          {"error": "the proposal on the server is not the one shown for approval; nothing applied",
-                           "server_status": now.get("status")})
-        ledger.set_proposal_status(a.proposal_id, now.get("status", "unknown"))
-        metrics.inc("approvals_apply_failed")
-        return ledger.get(aid)  # type: ignore[return-value]
     try:
         before = go.state()
     except (GoError, GoUnavailable, GoBadResponse):
         before = None
-    try:
-        res = go.apply(a.proposal_id)
-    except GoError as e:
-        # Go answered with an error: it did not apply (its apply is one transaction).
-        ledger.transition(aid, "applying", "failed", owner, {"error": e.message, "http_status": e.status})
-        ledger.set_proposal_status(a.proposal_id, "failed")
-        metrics.inc("approvals_apply_failed")
-        _check_unchanged(go, metrics, before)
-        return ledger.get(aid)  # type: ignore[return-value]
-    except (GoUnavailable, GoBadResponse) as e:
-        # No usable answer: the apply may or may not have run. Ask Go what happened.
-        return _reconcile(ledger, go, metrics, aid, owner, why=_why(e), before=before)
-    ledger.transition(aid, "applying", "applied", owner,
-                      {"version": res["contract"]["version"], "path": res.get("path")})
-    ledger.set_proposal_status(a.proposal_id, "applied")
-    metrics.inc("approvals_applied")
-    return ledger.get(aid)  # type: ignore[return-value]
+    return _settle(ledger, go, metrics, aid, owner, "approved", before, may_apply=True)
 
 
 def reconcile(ledger: Ledger, go: GoClient, metrics: Metrics, aid: int, owner: str) -> Approval:
-    """Settles an approval left `unknown` (or `applying` after a crash) from the Go server's record."""
+    """Settles an approval left `unknown` (or `applying` after a crash or a lost answer) from the
+    Go server's record, with the same rules as the first approve. If Go still holds exactly the
+    shown change as needs_confirmation, the apply is sent again: Go locks the proposal row, so a
+    second apply can never apply twice; it gets 409 and the status is read again."""
     a = ledger.get(aid)
     if a is None:
         raise ApprovalError(404, "no such approval")
-    if a.status not in ("unknown", "applying"):
+    if a.status not in UNDECIDED:
         raise ApprovalError(409, f"approval is {a.status}; nothing to reconcile")
-    return _reconcile(ledger, go, metrics, aid, owner, why="asked to reconcile", before=None, frm=a.status)
+    return _settle(ledger, go, metrics, aid, owner, "asked to reconcile", None, may_apply=True)
 
 
-def _reconcile(ledger, go, metrics, aid, owner, *, why: str, before, frm: str = "applying") -> Approval:
+UNDECIDED = ("applying", "unknown")  # claimed by an owner, outcome not settled yet
+
+
+def _shown(a: Approval, now: dict) -> bool:
+    """Go holds exactly the change the owner was shown when they approved. Go's own content
+    hash must match too; Go checks it again under its row lock at apply."""
+    return (now.get("proposed") == a.change.get("proposed")
+            and bool(a.change.get("content_sha256")) and now.get("content_sha256") == a.change["content_sha256"])
+
+
+def _count(metrics, changed: bool, *names: str) -> None:
+    """Only the caller whose decision changed the state counts it, so one apply is counted once."""
+    if changed:
+        for n in names:
+            metrics.inc(n)
+
+
+def _settle(ledger, go, metrics, aid, owner, why, before, *, may_apply: bool) -> Approval:
+    """The one place an undecided approval is settled. It follows Go's record of the proposal:
+
+    - applied              -> applied (whoever's apply it was; the data did change)
+    - failed/blocked/noop  -> failed
+    - needs_confirmation   -> not final (Go's status changes only when an apply commits):
+        content differs from what the owner saw -> failed, and nothing is sent
+        may_apply          -> send the apply, then settle again from its answer
+        otherwise          -> unknown
+    - unreadable or other  -> unknown
+
+    Every write is conditional on the approval still being undecided, so whichever caller
+    settles first wins and the others change nothing (and count nothing)."""
     a = ledger.get(aid)
     try:
         now = go.proposal(a.proposal_id)
     except (GoError, GoUnavailable, GoBadResponse) as e:
-        ledger.transition(aid, frm, "unknown", owner,
-                          {"error": f"no answer from the apply ({why}) and the proposal could not be read ({_why(e)})"})
-        metrics.inc("approvals_unknown")
-        return ledger.get(aid)
+        return _unknown(ledger, metrics, aid, owner, f"{why}; the proposal could not be read ({_why(e)})")
     st = now.get("status")
     if st == "applied":
-        ledger.transition(aid, frm, "applied", owner, {"reconciled": True, "note": why,
-                                                       "version": (now.get("proposed") or {}).get("version")})
-        ledger.set_proposal_status(a.proposal_id, "applied")
-        metrics.inc("approvals_applied")
-        metrics.inc("approvals_reconciled")
+        result = {"reconciled": True, "note": why, "version": (now.get("proposed") or {}).get("version")}
+        if not _shown(a, now):
+            result["warning"] = "the applied change is not the one shown for approval"
+        _count(metrics, ledger.decide(aid, UNDECIDED, "applied", owner, result, proposal_status="applied"),
+               "approvals_applied", "approvals_reconciled")
+        return ledger.get(aid)
+    if st in FINAL_FAILED:
+        if ledger.decide(aid, UNDECIDED, "failed", owner, {"error": why, "reconciled": True, "server_status": st},
+                         proposal_status=st):
+            _count(metrics, True, "approvals_apply_failed", "approvals_reconciled")
+            _check_unchanged(go, metrics, before)
+        return ledger.get(aid)
+    if st == "needs_confirmation":
+        if not _shown(a, now):
+            _count(metrics, ledger.decide(
+                aid, UNDECIDED, "failed", owner,
+                {"error": "the proposal on the server is not the one shown for approval; nothing applied",
+                 "server_status": st}, proposal_status=st), "approvals_apply_failed")
+            return ledger.get(aid)
+        if may_apply:
+            if why != "approved":
+                metrics.inc("approvals_reapplied")
+            return _apply(ledger, go, metrics, aid, owner, before)
+    return _unknown(ledger, metrics, aid, owner, f"{why}; the server shows status {st!r}")
+
+
+def _apply(ledger, go, metrics, aid, owner, before) -> Approval:
+    a = ledger.get(aid)
+    try:
+        # Go compares the approved content's hash inside its row lock, so content that changes
+        # after _settle's check (between check and apply) is never applied.
+        res = go.apply(a.proposal_id, a.change["content_sha256"])
+    except GoError as e:
+        if e.status == 409 or e.status >= 500:
+            # 409: another apply of the same proposal may have won, or it went stale; 5xx: unclear. Ask Go.
+            return _settle(ledger, go, metrics, aid, owner, f"apply answered {e.status}: {e.message}", before,
+                           may_apply=False)
+        if ledger.decide(aid, UNDECIDED, "failed", owner, {"error": e.message, "http_status": e.status},
+                         proposal_status="failed"):
+            metrics.inc("approvals_apply_failed")
+            _check_unchanged(go, metrics, before)
+        return ledger.get(aid)
+    except (GoUnavailable, GoBadResponse) as e:
+        # No usable answer: the apply may or may not have run. Ask Go what happened.
+        return _settle(ledger, go, metrics, aid, owner, _why(e), before, may_apply=False)
+    _count(metrics, ledger.decide(aid, UNDECIDED, "applied", owner,
+                                  {"version": res["contract"]["version"], "path": res.get("path")},
+                                  proposal_status="applied"), "approvals_applied")
+    return ledger.get(aid)
+
+
+def _unknown(ledger, metrics, aid, owner, note) -> Approval:
+    if ledger.transition(aid, "applying", "unknown", owner, {"note": note}):
+        metrics.inc("approvals_unknown")
     else:
-        ledger.transition(aid, frm, "failed", owner, {"reconciled": True, "note": why, "server_status": st})
-        metrics.inc("approvals_apply_failed")
-        metrics.inc("approvals_reconciled")
-        _check_unchanged(go, metrics, before)
+        ledger.transition(aid, "unknown", "unknown", owner, {"note": note})
     return ledger.get(aid)
 
 
 def reject(ledger: Ledger, metrics: Metrics, aid: int, by: str) -> bool:
-    ok = ledger.transition(aid, "pending", "rejected", by)
+    ok = ledger.decide(aid, "pending", "rejected", by, proposal_status="rejected")
     if ok:
         metrics.inc("approvals_rejected")
-        a = ledger.get(aid)
-        ledger.set_proposal_status(a.proposal_id, "rejected")  # type: ignore[union-attr]
     return ok
 
 
@@ -254,7 +342,7 @@ def cancel_for_task(ledger: Ledger, metrics: Metrics, approval_ids: list[int]) -
     """A failed task withdraws the approvals it asked for, so half-done work is never applied later."""
     done = []
     for aid in approval_ids:
-        if ledger.transition(aid, "pending", "cancelled", "agent", {"note": "the task that asked for it failed"}):
+        if ledger.decide(aid, "pending", "cancelled", "agent", {"note": "the task that asked for it failed"}):
             metrics.inc("approvals_cancelled")
             done.append(aid)
     return done

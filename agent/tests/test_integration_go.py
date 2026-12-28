@@ -125,3 +125,25 @@ def test_mcp_over_stdio_against_real_server(go_server, tmp_path):
     assert c.post(f"/agent/approvals/{a['approval_id']}/approve", headers={"Authorization": f"Bearer {key}"}).status_code == 403
     r = c.post(f"/agent/approvals/{a['approval_id']}/approve", headers={"Authorization": f"Bearer {owner_key}"}).json()
     assert r["status"] == "applied" and [x["resource"] for x in go.contracts()] == ["notes"]
+
+
+def test_real_go_serializes_two_applies_of_one_proposal(go_server):
+    """What reconcile relies on: a second apply of the same proposal can never apply twice."""
+    import threading
+
+    from iapi_agent.goclient import GoError
+    go = GoClient(go_server.url, go_server.token)
+    p = go.propose_fields("notes", [{"name": "title", "type": "string"}])
+    out, start = [], threading.Barrier(4)
+
+    def apply():
+        start.wait()
+        try:
+            out.append(go.apply(p["id"])["contract"]["version"])
+        except GoError as e:
+            out.append(e.status)
+    ts = [threading.Thread(target=apply) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(out) == [1, 409, 409, 409], out
+    assert go.proposal(p["id"])["status"] == "applied"
