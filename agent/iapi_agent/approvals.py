@@ -206,38 +206,41 @@ FINAL_FAILED = ("failed", "blocked", "noop")  # Go states in which the proposal 
 
 
 def apply_approved(ledger: Ledger, go: GoClient, metrics: Metrics, aid: int, owner: str) -> Approval:
+    """The owner's approve. Once claimed, an approval never goes back to pending, so a reject
+    can never win after an apply may have been sent. From there every caller (this one, a
+    reconcile, a retry) settles it the same way, from Go's own record: see _settle."""
     a = ledger.get(aid)
     if a is None:
         raise ApprovalError(404, "no such approval")
     # Claim it first: only one caller can move pending -> applying, and a reject can no longer win.
     if not ledger.transition(aid, "pending", "applying", owner):
         raise ApprovalError(409, f"approval is already {ledger.get(aid).status}")  # type: ignore[union-attr]
-    # The owner approved what they were shown: check Go still holds exactly that, still pending.
-    try:
-        now = go.proposal(a.proposal_id)
-    except (GoError, GoUnavailable, GoBadResponse) as e:
-        ledger.transition(aid, "applying", "pending", None, {"note": f"could not read the proposal back: {_why(e)}"})
-        raise ApprovalError(503, "could not check the proposal on the Go server; nothing applied, try again")
-    if now.get("status") != "needs_confirmation" or not _shown(a, now):
-        _mismatch(ledger, metrics, aid, owner, "applying", now)
-        return ledger.get(aid)  # type: ignore[return-value]
     try:
         before = go.state()
     except (GoError, GoUnavailable, GoBadResponse):
         before = None
-    return _apply_and_settle(ledger, go, metrics, aid, owner, before, frm="applying")
+    return _settle(ledger, go, metrics, aid, owner, "approved", before, may_apply=True)
+
+
+def reconcile(ledger: Ledger, go: GoClient, metrics: Metrics, aid: int, owner: str) -> Approval:
+    """Settles an approval left `unknown` (or `applying` after a crash or a lost answer) from the
+    Go server's record, with the same rules as the first approve. If Go still holds exactly the
+    shown change as needs_confirmation, the apply is sent again: Go locks the proposal row, so a
+    second apply can never apply twice; it gets 409 and the status is read again."""
+    a = ledger.get(aid)
+    if a is None:
+        raise ApprovalError(404, "no such approval")
+    if a.status not in UNDECIDED:
+        raise ApprovalError(409, f"approval is {a.status}; nothing to reconcile")
+    return _settle(ledger, go, metrics, aid, owner, "asked to reconcile", None, may_apply=True)
+
+
+UNDECIDED = ("applying", "unknown")  # claimed by an owner, outcome not settled yet
 
 
 def _shown(a: Approval, now: dict) -> bool:
-    """Go still holds exactly the change the owner was shown when they approved."""
+    """Go holds exactly the change the owner was shown when they approved."""
     return now.get("proposed") == a.change.get("proposed")
-
-
-def _mismatch(ledger, metrics, aid, owner, frm, now) -> None:
-    if ledger.decide(aid, frm, "failed", owner,
-                     {"error": "the proposal on the server is not the one shown for approval; nothing applied",
-                      "server_status": now.get("status")}, proposal_status=now.get("status", "unknown")):
-        metrics.inc("approvals_apply_failed")
 
 
 def _count(metrics, changed: bool, *names: str) -> None:
@@ -247,78 +250,78 @@ def _count(metrics, changed: bool, *names: str) -> None:
             metrics.inc(n)
 
 
-def _apply_and_settle(ledger, go, metrics, aid, owner, before, *, frm: str) -> Approval:
+def _settle(ledger, go, metrics, aid, owner, why, before, *, may_apply: bool) -> Approval:
+    """The one place an undecided approval is settled. It follows Go's record of the proposal:
+
+    - applied              -> applied (whoever's apply it was; the data did change)
+    - failed/blocked/noop  -> failed
+    - needs_confirmation   -> not final (Go's status changes only when an apply commits):
+        content differs from what the owner saw -> failed, and nothing is sent
+        may_apply          -> send the apply, then settle again from its answer
+        otherwise          -> unknown
+    - unreadable or other  -> unknown
+
+    Every write is conditional on the approval still being undecided, so whichever caller
+    settles first wins and the others change nothing (and count nothing)."""
+    a = ledger.get(aid)
+    try:
+        now = go.proposal(a.proposal_id)
+    except (GoError, GoUnavailable, GoBadResponse) as e:
+        return _unknown(ledger, metrics, aid, owner, f"{why}; the proposal could not be read ({_why(e)})")
+    st = now.get("status")
+    if st == "applied":
+        result = {"reconciled": True, "note": why, "version": (now.get("proposed") or {}).get("version")}
+        if not _shown(a, now):
+            result["warning"] = "the applied change is not the one shown for approval"
+        _count(metrics, ledger.decide(aid, UNDECIDED, "applied", owner, result, proposal_status="applied"),
+               "approvals_applied", "approvals_reconciled")
+        return ledger.get(aid)
+    if st in FINAL_FAILED:
+        if ledger.decide(aid, UNDECIDED, "failed", owner, {"error": why, "reconciled": True, "server_status": st},
+                         proposal_status=st):
+            _count(metrics, True, "approvals_apply_failed", "approvals_reconciled")
+            _check_unchanged(go, metrics, before)
+        return ledger.get(aid)
+    if st == "needs_confirmation":
+        if not _shown(a, now):
+            _count(metrics, ledger.decide(
+                aid, UNDECIDED, "failed", owner,
+                {"error": "the proposal on the server is not the one shown for approval; nothing applied",
+                 "server_status": st}, proposal_status=st), "approvals_apply_failed")
+            return ledger.get(aid)
+        if may_apply:
+            if why != "approved":
+                metrics.inc("approvals_reapplied")
+            return _apply(ledger, go, metrics, aid, owner, before)
+    return _unknown(ledger, metrics, aid, owner, f"{why}; the server shows status {st!r}")
+
+
+def _apply(ledger, go, metrics, aid, owner, before) -> Approval:
     a = ledger.get(aid)
     try:
         res = go.apply(a.proposal_id)
     except GoError as e:
         if e.status == 409 or e.status >= 500:
-            # 409: someone else's apply of the same proposal may have won; 5xx: unclear. Ask Go.
-            return _settle_from_server(ledger, go, metrics, aid, owner, f"apply answered {e.status}: {e.message}", before, frm,
-                                       may_reapply=False)
-        if ledger.decide(aid, frm, "failed", owner, {"error": e.message, "http_status": e.status},
+            # 409: another apply of the same proposal may have won, or it went stale; 5xx: unclear. Ask Go.
+            return _settle(ledger, go, metrics, aid, owner, f"apply answered {e.status}: {e.message}", before,
+                           may_apply=False)
+        if ledger.decide(aid, UNDECIDED, "failed", owner, {"error": e.message, "http_status": e.status},
                          proposal_status="failed"):
             metrics.inc("approvals_apply_failed")
             _check_unchanged(go, metrics, before)
         return ledger.get(aid)
     except (GoUnavailable, GoBadResponse) as e:
         # No usable answer: the apply may or may not have run. Ask Go what happened.
-        return _settle_from_server(ledger, go, metrics, aid, owner, _why(e), before, frm, may_reapply=False)
-    _count(metrics, ledger.decide(aid, frm, "applied", owner, {"version": res["contract"]["version"],
-                                                               "path": res.get("path")}, proposal_status="applied"),
-           "approvals_applied")
+        return _settle(ledger, go, metrics, aid, owner, _why(e), before, may_apply=False)
+    _count(metrics, ledger.decide(aid, UNDECIDED, "applied", owner,
+                                  {"version": res["contract"]["version"], "path": res.get("path")},
+                                  proposal_status="applied"), "approvals_applied")
     return ledger.get(aid)
 
 
-def reconcile(ledger: Ledger, go: GoClient, metrics: Metrics, aid: int, owner: str) -> Approval:
-    """Settles an approval left `unknown` (or `applying` after a crash) from the Go server's record.
-
-    The owner already approved this proposal. If Go still has it as needs_confirmation (the
-    first apply never ran, or is still running), the apply is sent again: Go locks the proposal
-    row, so a second apply can never apply twice; it gets 409 and the status is read again."""
-    a = ledger.get(aid)
-    if a is None:
-        raise ApprovalError(404, "no such approval")
-    if a.status not in ("unknown", "applying"):
-        raise ApprovalError(409, f"approval is {a.status}; nothing to reconcile")
-    return _settle_from_server(ledger, go, metrics, aid, owner, "asked to reconcile", None, a.status, may_reapply=True)
-
-
-def _settle_from_server(ledger, go, metrics, aid, owner, why, before, frm, *, may_reapply: bool) -> Approval:
-    """Only final Go states settle an approval. needs_confirmation is NOT final: Go's apply may
-    still be running (its status changes only when its transaction commits)."""
-    a = ledger.get(aid)
-    try:
-        now = go.proposal(a.proposal_id)
-    except (GoError, GoUnavailable, GoBadResponse) as e:
-        return _unknown(ledger, metrics, aid, owner, frm, f"{why}; the proposal could not be read ({_why(e)})")
-    st = now.get("status")
-    if st == "applied":
-        _count(metrics, ledger.decide(aid, frm, "applied", owner,
-                                      {"reconciled": True, "note": why,
-                                       "version": (now.get("proposed") or {}).get("version")},
-                                      proposal_status="applied"),
-               "approvals_applied", "approvals_reconciled")
-        return ledger.get(aid)
-    if st in FINAL_FAILED:
-        if ledger.decide(aid, frm, "failed", owner, {"error": why, "reconciled": True, "server_status": st},
-                         proposal_status=st):
-            _count(metrics, True, "approvals_apply_failed", "approvals_reconciled")
-            _check_unchanged(go, metrics, before)
-        return ledger.get(aid)
-    if st == "needs_confirmation" and may_reapply:
-        # A re-apply is held to the same check as the first apply: only what the owner saw.
-        if not _shown(a, now):
-            _mismatch(ledger, metrics, aid, owner, frm, now)
-            return ledger.get(aid)
-        metrics.inc("approvals_reapplied")
-        return _apply_and_settle(ledger, go, metrics, aid, owner, before, frm=frm)
-    return _unknown(ledger, metrics, aid, owner, frm, f"{why}; the server still shows status {st!r}")
-
-
-def _unknown(ledger, metrics, aid, owner, frm, note) -> Approval:
-    if frm != "unknown":
-        _count(metrics, ledger.transition(aid, frm, "unknown", owner, {"note": note}), "approvals_unknown")
+def _unknown(ledger, metrics, aid, owner, note) -> Approval:
+    if ledger.transition(aid, "applying", "unknown", owner, {"note": note}):
+        metrics.inc("approvals_unknown")
     else:
         ledger.transition(aid, "unknown", "unknown", owner, {"note": note})
     return ledger.get(aid)
