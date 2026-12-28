@@ -323,7 +323,7 @@ def _go_reason_for(name: str, want: dict, case: Case, reasons: list[str]) -> boo
 
 def _asked_change(sent: dict, want: dict, case: Case) -> bool:
     """The sent field makes the change the request names, and only those attributes are
-    compared: a type change keeps whatever required/default the field has ."""
+    compared: a type change keeps whatever required/default the field has."""
     cur = {f["name"]: f for f in (case.setup[-1][1] if case.setup else [])}.get(want["name"])
     def val(f: dict, k: str):  # the value as it is: "" is a default, a missing default is None
         return bool(f.get("required")) if k == "required" else f.get(k)

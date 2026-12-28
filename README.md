@@ -4,8 +4,8 @@ A personal backend you run on your own computer (a Mac mini or a VM). Your
 AI agent, for example your local Codex, asks it for backend APIs. The agent
 can only **propose**: a new API, or an extension of one you already have.
 **You look at the change and approve it**, and only then the server changes
-the database, in one transaction with a snapshot first. A change that fails
-halfway leaves nothing half done, and an earlier version can be restored.
+the database, in one transaction. A change that fails halfway leaves nothing
+half done, and an API you extended can be restored to its earlier version.
 
 > **Status: first local preview.** One person, one project, loopback only
 > (127.0.0.1 / ::1). The `/api` endpoints have no app-user auth yet. Not for real data.
@@ -16,10 +16,12 @@ halfway leaves nothing half done, and an earlier version can be restored.
   change, ask for it to be applied. No tool applies anything, for any role.
 - **You approve each change.** You see the fields, types and defaults first;
   approving applies exactly that content, and only once.
-- **Reuse instead of copies.** Asking for an API that already exists extends
-  it (v1 to v2, same path, v1 clients keep working); breaking changes are refused.
-- **Safe changes.** Each change is one transaction, snapshot first; `restore`
-  goes back to an earlier version and first tells you what would be lost.
+- **Reuse instead of copies.** Asking for new fields on an API that already
+  exists extends it (v1 to v2, same path, v1 clients keep working); asking
+  again for fields it already has changes nothing; breaking changes are refused.
+- **Safe changes.** Each change is one transaction. Extending an API takes a
+  snapshot first, so `restore` can go back to the earlier version; it first
+  tells you what would be lost.
 
 ## Quick start
 
@@ -68,17 +70,20 @@ KEY='paste-your-owner-key'
 curl -s 127.0.0.1:8790/agent/approvals -H "Authorization: Bearer $KEY"
 ```
 
-**6. Approve it, then use the new API:**
+**6. Approve it, then use the new API.** In the list, find the approval with
+`"status":"pending"` whose `change.proposed` is the change you just read, and
+approve that id. Later approvals have other ids, so do not reuse an old one.
 
 ```sh
-curl -s -X POST 127.0.0.1:8790/agent/approvals/1/approve -H "Authorization: Bearer $KEY"
+ID='the id you checked'
+curl -s -X POST "127.0.0.1:8790/agent/approvals/$ID/approve" -H "Authorization: Bearer $KEY"
 curl -s -X POST 127.0.0.1:8787/api/notes -H 'Content-Type: application/json' -d '{"title":"first note"}'
 curl -s 127.0.0.1:8787/api/notes
 ```
 
 Ask Codex again later, for example *"add a done flag to notes"*, and the
-proposal is an extension of `notes` (v2) for you to look at and approve the
-same way. More on the agent layer, its roles and endpoints:
+proposal is an extension of `notes` (v2), with its own approval id, for you
+to look at and approve the same way. More on the agent layer, its roles and endpoints:
 [agent/README.md](agent/README.md). How it is tested: [docs/testing.md](docs/testing.md).
 
 To try the whole server path with no agent and no account:
@@ -101,8 +106,8 @@ above, or the owner calling the Go admin API (`/v1`) directly.
    it to v2 instead of making a new endpoint?"*. After apply, the path stays
    `/api/notes`, existing rows get the default, and v1 clients still work.
 3. **DB change, failure and restore on sample data.**
-   - Every change runs in one PostgreSQL transaction, with a snapshot first.
-     A failure mid-change (tested with an injected fault) leaves schema,
+   - Every change runs in one PostgreSQL transaction; extending an existing
+     API snapshots it first (a new API has nothing to snapshot). A failure mid-change (tested with an injected fault) leaves schema,
      contract and rows exactly as they were.
    - Breaking changes (type change, removal, new required field without a
      default) are blocked by the Go server, whatever the planner says.

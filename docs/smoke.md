@@ -38,7 +38,6 @@ non-zero exit. Exit 0 and `SMOKE PASS` mean every check passed.
 ## Run
 
 ```sh
-git fetch origin codex/app-server-planner && git checkout FETCH_HEAD
 scripts/smoke.sh                           # real planner
 IAPI_SMOKE_PLANNER=mock scripts/smoke.sh   # same steps, fixed parser, no model
 IAPI_SMOKE_KEEP=1 scripts/smoke.sh         # keep $WORK (smoke.log, server.log) to inspect
