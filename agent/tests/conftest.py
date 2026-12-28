@@ -28,6 +28,11 @@ class FakeGo:
         self.fail: set[str] = set()
         self.calls: list[tuple[str, str]] = []
         self.applies = 0
+        # Like Go: one apply per proposal at a time (row lock), status changes at commit.
+        import threading
+        self._apply_lock = threading.Lock()
+        self.slow_apply: threading.Event | None = None
+        self.apply_started = threading.Event()
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -95,6 +100,13 @@ class FakeGo:
         return httpx.Response(201, json=prop)
 
     def _apply(self, pid: int) -> httpx.Response:
+        with self._apply_lock:
+            self.apply_started.set()
+            if self.slow_apply is not None:
+                self.slow_apply.wait(5)
+            return self._apply_locked(pid)
+
+    def _apply_locked(self, pid: int) -> httpx.Response:
         prop = self.proposals.get(pid)
         if prop is None:
             return httpx.Response(404, json={"error": "not found"})
@@ -104,6 +116,7 @@ class FakeGo:
             return httpx.Response(500, json={"error": "internal"})
         cur = self.contracts.get(prop["resource"])
         if (cur["version"] if cur else None) != prop.get("from_version"):
+            prop["status"] = "failed"  # like Go: a failed apply marks the proposal failed
             return httpx.Response(409, json={"error": "resource changed since this proposal was made; ask again"})
         self.contracts[prop["resource"]] = prop["proposed"]
         prop["status"] = "applied"

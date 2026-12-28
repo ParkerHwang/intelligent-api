@@ -83,3 +83,25 @@ def test_real_server_flow(go_server, users, wire):
     m = c.get("/agent/metrics", headers=auth("owner")).json()
     assert m["failures_that_changed_data"] == 0 and m["failures_checked_for_data_change"] == 2
     assert go_server.token not in fm.raw_bodies()
+
+
+def test_real_go_serializes_two_applies_of_one_proposal(go_server):
+    """What reconcile relies on: a second apply of the same proposal can never apply twice."""
+    import threading
+
+    from iapi_agent.goclient import GoError
+    go = GoClient(go_server.url, go_server.token)
+    p = go.propose_fields("notes", [{"name": "title", "type": "string"}])
+    out, start = [], threading.Barrier(4)
+
+    def apply():
+        start.wait()
+        try:
+            out.append(go.apply(p["id"])["contract"]["version"])
+        except GoError as e:
+            out.append(e.status)
+    ts = [threading.Thread(target=apply) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(out) == [1, 409, 409, 409], out
+    assert go.proposal(p["id"])["status"] == "applied"

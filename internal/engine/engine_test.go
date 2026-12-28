@@ -379,6 +379,10 @@ func TestProposeFieldsKeepsDefaultsExactly(t *testing.T) {
 	if _, err := e.ProposeFields(ctx, "drinks", []contract.Field{{Name: "order", Type: contract.TypeText}}); !errors.Is(err, ErrBadInput) {
 		t.Fatalf("key word: %v", err)
 	}
+	dup := []contract.Field{{Name: "size", Type: contract.TypeText}, {Name: "size", Type: contract.TypeInt}}
+	if _, err := e.ProposeFields(ctx, "drinks", dup); !errors.Is(err, ErrBadInput) {
+		t.Fatalf("duplicate field: %v", err)
+	}
 	if _, err := e.ProposeFields(ctx, "drinks", nil); !errors.Is(err, ErrBadInput) {
 		t.Fatalf("no fields: %v", err)
 	}

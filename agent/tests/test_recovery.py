@@ -34,7 +34,12 @@ def test_empty_200_from_apply_is_not_recorded_as_applied(settings, go_client, fa
     aid = requested(c)
     fake_go.fail = {"apply_empty_200"}
     a = c.post(f"/agent/approvals/{aid}/approve", headers=auth("owner")).json()
-    assert a["status"] == "failed" and a["result"]["reconciled"] and fake_go.contracts == {}
+    # Go still shows needs_confirmation, which is not final: undecided, not "failed".
+    assert a["status"] == "unknown" and fake_go.contracts == {}
+    # Reconcile sends the approved apply again; Go now answers properly.
+    fake_go.fail = set()
+    r = c.post(f"/agent/approvals/{aid}/reconcile", headers=auth("owner")).json()
+    assert r["status"] == "applied" and fake_go.applies == 1
 
 
 def test_lost_answer_after_a_real_apply_is_reconciled_as_applied(settings, go_client, fake_go, users):
@@ -142,7 +147,7 @@ def test_audit_write_failure_does_not_fail_an_applied_change(settings, go_client
 def test_records_of_another_server_are_not_used(tmp_path):
     a, b = Ledger(tmp_path / "x.db", scope="http://127.0.0.1:8787"), Ledger(tmp_path / "x.db", scope="http://127.0.0.1:9999")
     a.track(Tracked(1, "notes", "needs_confirmation", "editor"))
-    appr, _ = a.request(a.proposal(1), "editor", "x")
+    appr, _, _ = a.request(1, "editor", "x")
     assert b.proposal(1) is None and b.get(appr.id) is None and b.list() == []
 
 
@@ -164,3 +169,31 @@ def test_the_fake_fails_on_a_ref_to_a_result_never_sent(settings, go_client, wir
     fm = FakeModel([call("request_apply", {"proposal_id": Ref("id"), "summary": "x"})])
     res = AgentRunner(settings, make_provider(wire, fm), go_client, Ledger(), Metrics(), Audit(None)).run(EDITOR, "x")
     assert res.failure == "model_bad_request" and "only 0 tool results" in fm.violations[0]
+
+
+def test_status_read_during_a_running_apply_is_not_taken_as_failed(settings, go_client, fake_go, users):
+    """Astra round 3: Go changes the status only when its apply commits, so a read in between
+    says needs_confirmation. That must stay undecided; reconcile against the still-running
+    approve must end applied, with one apply."""
+    import threading
+    c, _ = app_client(settings, go_client, users, CREATE)
+    aid = requested(c)
+    fake_go.slow_apply = threading.Event()  # the apply runs (holds Go's row lock) until set
+    results = {}
+    t = threading.Thread(target=lambda: results.update(
+        approve=c.post(f"/agent/approvals/{aid}/approve", headers=auth("owner")).json()))
+    t.start()
+    assert fake_go.apply_started.wait(5)
+    # Meanwhile the owner presses reconcile (as after a lost answer or a crash).
+    rt = threading.Thread(target=lambda: results.update(
+        reconcile=c.post(f"/agent/approvals/{aid}/reconcile", headers=auth("owner")).json()))
+    rt.start()
+    rt.join(0.5)  # it reads needs_confirmation and sends the apply again, which waits for the lock
+    fake_go.slow_apply.set()
+    t.join(5)
+    rt.join(5)
+    statuses = {results["approve"]["status"], results["reconcile"]["status"]}
+    assert "failed" not in statuses and "applied" in statuses, results
+    assert fake_go.applies == 1
+    final = [x for x in c.get("/agent/approvals", headers=auth("owner")).json() if x["id"] == aid][0]
+    assert final["status"] == "applied"
