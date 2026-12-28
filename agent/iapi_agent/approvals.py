@@ -239,8 +239,10 @@ UNDECIDED = ("applying", "unknown")  # claimed by an owner, outcome not settled 
 
 
 def _shown(a: Approval, now: dict) -> bool:
-    """Go holds exactly the change the owner was shown when they approved."""
-    return now.get("proposed") == a.change.get("proposed")
+    """Go holds exactly the change the owner was shown when they approved. Go's own content
+    hash must match too; Go checks it again under its row lock at apply."""
+    return (now.get("proposed") == a.change.get("proposed")
+            and bool(a.change.get("content_sha256")) and now.get("content_sha256") == a.change["content_sha256"])
 
 
 def _count(metrics, changed: bool, *names: str) -> None:
@@ -299,7 +301,9 @@ def _settle(ledger, go, metrics, aid, owner, why, before, *, may_apply: bool) ->
 def _apply(ledger, go, metrics, aid, owner, before) -> Approval:
     a = ledger.get(aid)
     try:
-        res = go.apply(a.proposal_id)
+        # Go compares the approved content's hash inside its row lock, so content that changes
+        # after _settle's check (between check and apply) is never applied.
+        res = go.apply(a.proposal_id, a.change["content_sha256"])
     except GoError as e:
         if e.status == 409 or e.status >= 500:
             # 409: another apply of the same proposal may have won, or it went stale; 5xx: unclear. Ask Go.

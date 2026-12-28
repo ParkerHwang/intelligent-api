@@ -19,12 +19,12 @@ Go server sees them; the Go server validates again.
 
 ## Bench 2026-12-28
 
-Run at 2026-12-28 12:24:18 UTC on code commit `465c81b`, in a Linux container: real
+Run at 2026-12-28 12:50:04 UTC on code commit `4cb1e4b`, in a Linux container: real
 Go server (`-planner mock`) and PostgreSQL 16, real `anthropic` and `openai`
 SDK clients, **scripted model answers** (no model API called; the token
 counts below are the fake's placeholder usage, 1 in and 1 out per call). The
 same 27 checks ran once per provider (Anthropic Messages
-API wire format, OpenAI Responses API wire format); 11.2 s in total.
+API wire format, OpenAI Responses API wire format); 11.0 s in total.
 
 ```sh
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_agent_test \
@@ -58,8 +58,8 @@ to fail.
 | `approvals_apply_failed` | 1 | 1 |
 | `failures_checked_for_data_change` | 7 | 7 |
 | `failures_that_changed_data` | 0 | 0 |
-| `task_ms_p50` | 7.2 | 7.7 |
-| `task_ms_p95` | 1261.4 | 1269.8 |
+| `task_ms_p50` | 7.5 | 7.2 |
+| `task_ms_p95` | 1235.6 | 1283.8 |
 
 - `tasks_failed` by reason (each provider): max_steps 1, model_rate_limited 1, model_refused 1, model_server 1, model_timeout 1, model_truncated 1.
 - Tool errors by kind: invalid_arguments 3, not_permitted 1, refused 2, unknown_tool 1.
@@ -112,7 +112,7 @@ to fail.
 
 ### MCP front door
 
-`iapi-agent mcp` as a real stdio subprocess, driven by the official MCP client, against a fresh Go server: **7/7 checks met**, 6 tool calls, p50 2.9 ms, max 9.7 ms per call (no model involved: the MCP client is the agent; 6 samples including denied calls, so not a performance figure).
+`iapi-agent mcp` as a real stdio subprocess, driven by the official MCP client, against a fresh Go server: **7/7 checks met**, 6 tool calls, p50 2.4 ms, max 11.8 ms per call (no model involved: the MCP client is the agent; 6 samples including denied calls, so not a performance figure).
 
 - viewer offered read tools only: met
 - viewer write blocked: met
