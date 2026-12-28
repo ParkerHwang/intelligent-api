@@ -44,7 +44,7 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | One approval runs the Go apply at most once: pending → applying is a single conditional UPDATE in SQLite, a reject only works while pending, and only one open approval can exist per proposal (unique index) | `approvals.py` |
 | Fields go to the Go server as JSON (`POST /v1/proposals`), never as text for a planner to parse, so defaults like `"tea and coffee"` arrive exactly as given | `goclient.py`, Go `ProposeFields` |
 | The owner is shown the change as the Go server validated it (kind, fields, types, defaults, from-version), and at approval the layer reads the proposal back from Go and refuses if it is no longer exactly that, or no longer pending | `approvals.py` |
-| An apply answer is trusted only if it confirms the apply. A lost or odd answer is settled by reading the proposal back from Go, but only a final Go state settles it (`applied`, or `failed`/`blocked`/`noop`); `needs_confirmation` may mean Go's apply is still running, so the approval stays `unknown`. `POST /agent/approvals/{id}/reconcile` reads again and, if Go still shows `needs_confirmation`, sends the approved apply again: Go locks the proposal row, so a second apply can never apply twice (tested against the real server) | `approvals.py` |
+| An apply answer is trusted only if it confirms the apply. Every approve, re-apply and reconcile settles through one function (`_settle`), from Go's record of the proposal, and only if the approval is still undecided; a claimed approval never goes back to `pending`, so a reject cannot win after an apply may have been sent. Content that differs from what the owner saw is never applied. A lost or odd answer is settled by reading the proposal back from Go, but only a final Go state settles it (`applied`, or `failed`/`blocked`/`noop`); `needs_confirmation` may mean Go's apply is still running, so the approval stays `unknown`. `POST /agent/approvals/{id}/reconcile` reads again and, if Go still shows `needs_confirmation`, sends the approved apply again: Go locks the proposal row, so a second apply can never apply twice (tested against the real server) | `approvals.py` |
 | A decision and its proposal's recorded status change in one transaction, and the check that a proposal may still be requested runs in the same transaction as the request | `approvals.py` |
 | The record file has a format version; a file from an older version is refused with a clear message, unchanged | `approvals.py` |
 | A failed task withdraws (cancels) the approvals it asked for; an applied or rejected proposal cannot be asked for again; the same failing call twice in one task stops the task; an answer that arrives after the deadline is neither accepted nor acted on | `loop.py`, `tools.py` |
@@ -121,6 +121,17 @@ IAPI_AGENT_IT_DATABASE_URL=... python bench/run_bench.py --out bench.json
 ```
 
 Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2026-12-28).
+
+`tests/test_interleavings.py` checks the approval code under every order of two
+actors on one approval (approve with reconcile, a second approve or a reject; two
+reconciles), with Go's apply split into "holds the row lock" and "commits", and with a
+lost apply answer or content changed after the owner saw it. A small scheduler stops
+each actor before every Go call and every record write and a depth-first search runs
+every order: 4,811 orders in all (counted 2026-12-28), checked against one invariant (Go
+applies at most once, never changed content, the record agrees with Go or is still
+undecided, metrics count once). It found the order Astra reported in review round 5 in
+the code before that fix, and a planted bug, which a test also checks. It covers one
+approval and these two-actor pairs, not three actors or crashes between steps.
 
 ## Limits (honest list)
 
