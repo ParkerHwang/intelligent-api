@@ -237,3 +237,14 @@ def test_record_without_a_content_hash_is_never_applied_and_says_what_to_do(sett
     led._exec("UPDATE approvals SET change=json_remove(change, '$.content_sha256') WHERE id=?", (aid,))
     a = c.post(f"/agent/approvals/{aid}/approve", headers=auth("owner")).json()
     assert a["status"] == "failed" and "Make a new proposal" in a["result"]["error"] and fake_go.applies == 0
+
+
+def test_record_without_a_hash_follows_go_when_go_already_applied_it(settings, go_client, fake_go, users):
+    """The README's condition: an old record is never applied BY THE AGENT, but if Go already
+    applied the proposal another way, the record follows Go, with a warning."""
+    c, _ = app_client(settings, go_client, users, CREATE)
+    aid = requested(c)
+    c.app.state.ledger._exec("UPDATE approvals SET change=json_remove(change, '$.content_sha256') WHERE id=?", (aid,))
+    go_client.apply(1)  # applied directly on the Go admin API
+    a = c.post(f"/agent/approvals/{aid}/approve", headers=auth("owner")).json()
+    assert a["status"] == "applied" and "not the one shown" in a["result"]["warning"] and fake_go.applies == 1

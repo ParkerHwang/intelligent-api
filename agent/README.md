@@ -144,7 +144,9 @@ approval and these two-actor pairs, not three actors or crashes between steps.
 - Go's admin API still accepts `POST /v1/proposals/{id}/apply` without a
   content hash, for v0.1 clients and the README's curl steps. The agent always
   sends one, and an approval record without a hash (written before hashes) is
-  never applied; it fails with a note to make a new proposal.
+  never applied by the agent; it fails with a note to make a new proposal. If
+  Go already shows that proposal as applied (by another way), the record says
+  applied, with a warning that the applied content is not the one shown.
 - "Data unchanged after a failure" compares the whole server's contracts and
   row fingerprints before and after. An unrelated write at the same time
   would be counted as a change (a false alarm, never a hidden change).
