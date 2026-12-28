@@ -31,7 +31,8 @@ if d.get("mcp"):
     x = d["mcp"]
     extra = (f"\n### MCP front door\n\n`iapi-agent mcp` as a real stdio subprocess, driven by the official MCP "
              f"client, against a fresh Go server: **{x['met']}/{x['count']} checks met**, {x['tool_calls']} tool calls, "
-             f"p50 {x['call_ms_p50']} ms, max {x['call_ms_max']} ms per call (no model involved: the MCP client is the agent).\n\n"
+             f"p50 {x['call_ms_p50']} ms, max {x['call_ms_max']} ms per call (no model involved: the MCP client is the agent; "
+             f"{x['tool_calls']} samples including denied calls, so not a performance figure).\n\n"
              + "\n".join(f"- {k}: {'met' if v else 'NOT met'}" for k, v in x["checks"].items()) + "\n")
 doc = f"""# Agent layer: design and measured results
 
@@ -85,9 +86,16 @@ to fail.
 - `failures_checked_for_data_change` counts the failed tasks plus the failed
   (stale) approval. For each, the layer compared every live contract's
   version, row count and row md5 before and after.
+- `tasks_succeeded` means the conversation ended normally, not that a goal
+  was reached; the scenario checks above are what grade outcomes here.
+- The data check compares the whole server's state, so an unrelated write
+  at the same time would count as a change (nothing else writes in the bench).
 - Task times include the real Go server and PostgreSQL but **no model
   time** (the model is scripted). p95 is the SDK's own retry back-off in the
-  timeout and rate-limit scenarios.
+  timeout and rate-limit scenarios, not a performance figure.
+- The scripted model is strict: after tool calls it answers 400 unless the
+  next request carries a result for every call id, and the proposal ids it
+  uses come from the results the agent sent back (`Ref`), not from the script.
 
 ### Scenarios
 

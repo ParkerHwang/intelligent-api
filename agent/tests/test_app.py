@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from test_tools import NOTES
 
 from iapi_agent.app import create_app
-from iapi_agent.fakemodel import FakeModel, call, make_provider, say
+from iapi_agent.fakemodel import FakeModel, Ref, call, make_provider, say
 
 
 def client(settings, go_client, users, script, wire="anthropic", **kw):
@@ -14,7 +14,7 @@ def client(settings, go_client, users, script, wire="anthropic", **kw):
     return TestClient(app), app, fm
 
 
-CREATE = [call("propose_change", NOTES), call("request_apply", {"proposal_id": 1, "summary": "create notes"}), say("waiting")]
+CREATE = [call("propose_change", NOTES), call("request_apply", {"proposal_id": Ref("id"), "summary": "create notes"}), say("waiting")]
 
 
 def test_keys_and_roles(settings, go_client, users):
@@ -58,8 +58,8 @@ def test_reject_by_requester_only(settings, go_client, fake_go, users):
 
 
 def test_stale_approval_fails_and_data_is_unchanged(settings, go_client, fake_go, users):
-    two = [call("propose_change", NOTES), call("request_apply", {"proposal_id": 1, "summary": "a"}),
-           call("propose_change", NOTES), call("request_apply", {"proposal_id": 2, "summary": "b"}), say("two waiting")]
+    two = [call("propose_change", NOTES), call("request_apply", {"proposal_id": Ref("id"), "summary": "a"}),
+           call("propose_change", NOTES), call("request_apply", {"proposal_id": Ref("id"), "summary": "b"}), say("two waiting")]
     c, _, _ = client(settings, go_client, users, two)
     c.post("/agent/tasks", json={"message": "make notes twice"}, headers=auth("editor"))
     assert c.post("/agent/approvals/1/approve", headers=auth("owner")).json()["status"] == "applied"

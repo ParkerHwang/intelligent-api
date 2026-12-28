@@ -41,7 +41,12 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | Arguments are validated strictly (names `^[a-z][a-z0-9_]{0,39}$`, 5 field types, ≤40 fields, no unknown keys, no `,` `=` or line breaks in defaults, no type coercion) **before** the Go server is called; the Go server validates again | `tools.py` |
 | Model turns that end in refusal, truncation or a schema failure run **none** of their tool calls | `loop.py` |
 | Bounds: SDK retries per model call, each HTTP attempt capped by the task's remaining time, `max_steps` per task, a task deadline, ≤8 tool calls per turn, Go call timeouts (longer for propose, which may run the Go planner) | `config.py`, `loop.py` |
-| One approval runs the Go apply at most once: pending → applying is a single conditional UPDATE in SQLite, and only one open approval can exist per proposal (unique index) | `approvals.py` |
+| One approval runs the Go apply at most once: pending → applying is a single conditional UPDATE in SQLite, a reject only works while pending, and only one open approval can exist per proposal (unique index) | `approvals.py` |
+| Fields go to the Go server as JSON (`POST /v1/proposals`), never as text for a planner to parse, so defaults like `"tea and coffee"` arrive exactly as given | `goclient.py`, Go `ProposeFields` |
+| The owner is shown the change as the Go server validated it (kind, fields, types, defaults, from-version), and at approval the layer reads the proposal back from Go and refuses if it is no longer exactly that, or no longer pending | `approvals.py` |
+| An apply answer is trusted only if it confirms the apply. A lost or odd answer is settled by reading the proposal back from Go (`applied` or `failed`); if that read fails too the approval is `unknown` until `POST /agent/approvals/{id}/reconcile` | `approvals.py` |
+| A failed task withdraws (cancels) the approvals it asked for; an applied or rejected proposal cannot be asked for again; the same failing call twice in one task stops the task; an answer that arrives after the deadline is neither accepted nor acted on | `loop.py`, `tools.py` |
+| Records are scoped to the Go server URL, so a record made against another server is never looked up by id | `approvals.py` |
 | After every failed task (and every failed approval) the layer re-reads each live contract's version plus its row count and md5 from the Go server and compares with the state before; the result is in the task answer and in metrics | `loop.py`, `approvals.py` |
 | The Go admin token stays in the Go client. Tests check it never appears in any request body sent to a model | `goclient.py`, tests |
 | Agent keys are stored as SHA-256 only (file mode 0600); the audit log (JSON lines) holds no keys, tokens or message text | `auth.py`, `audit.py` |
@@ -95,7 +100,10 @@ call goes through the same executor (role check, strict validation, Go
 server). A change requested over MCP lands in the same SQLite approval
 record and waits for an owner's `POST /agent/approvals/{id}/approve` on the
 HTTP server. There is **no approve tool over MCP, for any role**: approving
-stays a person's step.
+stays a person's step. The key is checked again on every call (a removed key
+or a changed role takes effect at once), tool calls are limited per key
+(`IAPI_AGENT_MCP_RATE_LIMIT`, 30 a minute, per process), and only one
+`propose_change` runs at a time, since a proposal may run a paid planner.
 
 ```sh
 iapi-agent add-user codex editor        # key for the coding agent
@@ -116,7 +124,8 @@ Client config (the usual `mcpServers` shape; adapt to your client):
 | `POST /agent/tasks` `{"message": "..."}` | viewer+ | runs one task; returns status, answer, failure reason, tool calls, approvals requested, whether data was unchanged after a failure |
 | `GET /agent/approvals` | editor (own), owner (all) | pending and decided changes |
 | `POST /agent/approvals/{id}/approve` | owner | the Go server applies the proposal; a stale or refused apply ends as `failed` |
-| `POST /agent/approvals/{id}/reject` | owner, or the editor who asked | |
+| `POST /agent/approvals/{id}/reconcile` | owner | settles an `unknown` (or crashed `applying`) approval from the Go server's record |
+| `POST /agent/approvals/{id}/reject` | owner, or the editor who asked | only while pending |
 | `GET /agent/metrics` | owner | counters below |
 | `GET /healthz` | anyone | provider and model name |
 
@@ -161,6 +170,12 @@ Results of the bench are in [docs/agent-layer.md](../docs/agent-layer.md#bench-2
   answer, that approval stays `applying`; the Go server's own record shows
   whether the proposal was applied.
 - The rate limit and metrics are per process.
+- "Data unchanged after a failure" compares the whole server's contracts and
+  row fingerprints before and after. An unrelated write at the same time
+  would be counted as a change (a false alarm, never a hidden change).
+- `tasks_succeeded` means the conversation ended normally, not that the
+  person's goal was reached; the model eval (`bench/model_eval.py`) grades
+  goals.
 - No real model run yet; prompt quality with a real model is untested.
 - No streaming; each task answers when it is done.
 - The open Dec 16 question (a 503 from the Go server's Codex planner on the
