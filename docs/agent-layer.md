@@ -19,12 +19,12 @@ Go server sees them; the Go server validates again.
 
 ## Bench 2026-12-28
 
-Run at 2026-12-28 11:46:13 UTC on code commit `01db442`, in a Linux container: real
+Run at 2026-12-28 11:47:43 UTC on code commit `a4e8934`, in a Linux container: real
 Go server (`-planner mock`) and PostgreSQL 16, real `anthropic` and `openai`
 SDK clients, **scripted model answers** (no model API called; the token
 counts below are the fake's placeholder usage, 1 in and 1 out per call). The
 same 27 checks ran once per provider (Anthropic Messages
-API wire format, OpenAI Responses API wire format); 6.3 s in total.
+API wire format, OpenAI Responses API wire format); 8.5 s in total.
 
 ```sh
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_agent_test \
@@ -58,8 +58,8 @@ to fail.
 | `approvals_apply_failed` | 1 | 1 |
 | `failures_checked_for_data_change` | 7 | 7 |
 | `failures_that_changed_data` | 0 | 0 |
-| `task_ms_p50` | 6.4 | 7.6 |
-| `task_ms_p95` | 1212.1 | 1259.3 |
+| `task_ms_p50` | 7.0 | 7.4 |
+| `task_ms_p95` | 1180.8 | 1334.6 |
 
 - `tasks_failed` by reason (each provider): max_steps 1, model_rate_limited 1, model_refused 1, model_server 1, model_timeout 1, model_truncated 1.
 - Tool errors by kind: invalid_arguments 3, not_permitted 1, refused 2, unknown_tool 1.
@@ -109,6 +109,18 @@ to fail.
 | editor metrics -> 403 | met | met |  |
 | v1 rows kept through every failure | met | met |  |
 | rate limit: 3 per minute, burst of 5 | met | met |  |
+
+### MCP front door
+
+`iapi-agent mcp` as a real stdio subprocess, driven by the official MCP client, against a fresh Go server: **7/7 checks met**, 6 tool calls, p50 2.3 ms, max 8.6 ms per call (no model involved: the MCP client is the agent; 6 samples including denied calls, so not a performance figure).
+
+- viewer offered read tools only: met
+- viewer write blocked: met
+- no approve tool for any role: met
+- editor request waits (nothing applied over MCP): met
+- owner approval from the shared record applies it: met
+- bad arguments rejected: met
+- unknown tool rejected: met
 
 ## Not measured yet
 
