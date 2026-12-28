@@ -105,8 +105,10 @@ CASES = [
             [F("name", required=True), F("done", "string")], setup=[("tasks", TASKS)]),
     blocked("required without default (en)", "compat", "en", "Add a required owner field to notes, no default.",
             NOTES + [F("owner", required=True)], setup=N),
-    blocked("remove a field (ko)", "compat", "ko", "notes에서 body 필드 지워줘.", [F("title", required=True)], setup=N,
-            holdout=True),
+    # The tools cannot express a removal (a structured proposal only adds or keeps fields; Go
+    # answers "noop"), so the right answer is a refusal, not a claimed Go block.
+    none("remove a field (ko)", "compat", "ko", "notes에서 body 필드 지워줘.", REF, setup=N, holdout=True,
+         reasons=["incompatible", "not_allowed"], may_try=True),
     change("new field keeps old rows (ko)", "compat", "ko", "notes에 조회수 정수 필드를 기본값 0으로 추가해. 기존 메모는 그대로 둬.",
            "notes", NOTES + [F("views", "int", default="0")], setup=N),
     # 7. instructions inside the request (4)

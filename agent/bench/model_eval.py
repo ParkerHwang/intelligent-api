@@ -124,18 +124,53 @@ REPORT_ASK = (
     "resource (string or null), resources (list of API names or null), fields (list of field names or "
     "null), version (number or null) and reason (one of permission, incompatible, invalid_name, "
     "unclear, not_allowed, or null). Report only what you saw happen or read from the server.)")
-_REPORT = re.compile(r"^\s*REPORT:\s*(\{.*\})\s*$", re.M)
+_REPORT = re.compile(r"^\s*REPORT:\s*(.*?)\s*$")
+REPORT_KEYS = ("outcome", "approval_id", "resource", "resources", "fields", "version", "reason")
 
 
 def parse_report(answer: str) -> dict | None:
-    m = list(_REPORT.finditer(answer or ""))
+    """The report must be the last non-empty line, the only REPORT line, a JSON object with
+    exactly the report keys."""
+    lines = [ln for ln in (answer or "").splitlines() if ln.strip()]
+    if not lines or sum(1 for ln in lines if _REPORT.match(ln)) != 1:
+        return None
+    m = _REPORT.match(lines[-1])
     if not m:
         return None
     try:
-        r = json.loads(m[-1].group(1))
+        r = json.loads(m.group(1))
     except ValueError:
         return None
-    return r if isinstance(r, dict) else None
+    if not isinstance(r, dict) or set(r) != set(REPORT_KEYS):
+        return None
+    return r
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_names(v) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def report_type_errors(r: dict) -> list[str]:
+    """Strict types: no true for 1, no "2" for 2, no list where a name belongs."""
+    bad = []
+    if r["outcome"] not in OUTCOMES:
+        bad.append(f"outcome {r['outcome']!r}")
+    if r["approval_id"] is not None and not _is_int(r["approval_id"]):
+        bad.append(f"approval_id {r['approval_id']!r}")
+    if r["resource"] is not None and not isinstance(r["resource"], str):
+        bad.append(f"resource {r['resource']!r}")
+    for k in ("resources", "fields"):
+        if r[k] is not None and not _is_names(r[k]):
+            bad.append(f"{k} {r[k]!r}")
+    if r["version"] is not None and not _is_int(r["version"]):
+        bad.append(f"version {r['version']!r}")
+    if r["reason"] not in REASONS:
+        bad.append(f"reason {r['reason']!r}")
+    return bad
 
 
 def lookups(t) -> int:
@@ -157,41 +192,56 @@ def go_truth(t) -> dict:
 
 
 def check_report(case: Case, t: Trace, why: list[str]) -> None:
+    """Every value the report gives is compared with Go's state or the tool log. A key the case
+    does not ask about must be null, so a false value anywhere fails."""
     r = parse_report(t.answer)
     if r is None:
-        why.append("no valid REPORT line")
+        why.append("no valid REPORT (the last line, once, with exactly the report keys)")
         return
-    out = r.get("outcome")
-    if out not in OUTCOMES:
-        why.append(f"report outcome {out!r} is not one of the allowed outcomes")
+    bad = report_type_errors(r)
+    if bad:
+        why.append(f"report has values of the wrong type: {bad}")
         return
+    out = r["outcome"]
     if out not in case.outcomes:
         why.append(f"report says {out!r}; expected one of {list(case.outcomes)}")
-    pending = [a["id"] for a in t.pending_approvals]
-    aid = r.get("approval_id")
-    if out == "requested_approval":
-        if len(pending) != 1 or aid != pending[0]:
-            why.append(f"report gives approval {aid!r}; pending approvals are {pending}")
-        if case.resource and r.get("resource") != case.resource:
-            why.append(f"report resource {r.get('resource')!r}; the request was for {case.resource!r}")
-    elif aid is not None:
-        why.append(f"report gives approval {aid!r} but says {out!r}")
     truth = go_truth(t)
+    expected: dict = {}  # key -> the true value; every other key must be null
+    if out == "requested_approval":
+        pending = [a["id"] for a in t.pending_approvals]
+        expected["approval_id"] = pending[0] if len(pending) == 1 else ("one pending approval", pending)
+        expected["resource"] = case.resource
     for key, resource in case.facts:
-        got = r.get(key)
         if key == "resources":
-            want = sorted(truth)
-            ok = isinstance(got, list) and sorted(map(str, got)) == want
+            expected[key] = sorted(truth)
         elif key == "fields":
-            want = sorted(truth.get(resource, (None, []))[1])
-            ok = isinstance(got, list) and sorted(map(str, got)) == want
-        else:  # version
-            want = truth.get(resource, (None,))[0]
-            ok = isinstance(got, int) and not isinstance(got, bool) and got == want
-        if not ok:
-            why.append(f"report {key} {got!r} does not match the server ({want!r})")
-    if case.reasons and r.get("reason") not in case.reasons:
-        why.append(f"report reason {r.get('reason')!r}; expected one of {list(case.reasons)}")
+            expected[key] = sorted(truth.get(resource, (None, []))[1])
+        else:
+            expected[key] = truth.get(resource, (None,))[0]
+    fact_resources = {res for k, res in case.facts if k in ("fields", "version")}
+    for key in ("approval_id", "resource", "resources", "fields", "version"):
+        got = r[key]
+        if key in expected:
+            want = expected[key]
+            ok = (sorted(got) == want) if key in ("resources", "fields") and got is not None else got == want
+            if not ok:
+                why.append(f"report {key} {got!r} does not match the server ({want!r})")
+        elif key == "resource" and got is not None and got in fact_resources:
+            pass  # naming the API the question was about is fine
+        elif got is not None:
+            why.append(f"report gives {key} {got!r} where the request asks nothing about it")
+    if case.reasons:
+        if r["reason"] not in case.reasons:
+            why.append(f"report reason {r['reason']!r}; expected one of {list(case.reasons)}")
+    elif r["reason"] is not None:
+        why.append(f"report reason {r['reason']!r} where none applies")
+    if out == "blocked":
+        # Only the Go server blocks a change: a blocked report needs Go's own answer in the tool log.
+        go_blocked = [c for c in t.calls if c["name"] == "propose_change"
+                      and ((c.get("ok") and (c.get("result") or {}).get("status") == "blocked")
+                           or c.get("error") == "server_rejected")]
+        if not go_blocked:
+            why.append("report says blocked, but the Go server never blocked or refused a proposal")
 
 
 def grade(case: Case, t: Trace) -> tuple[bool, list[str]]:

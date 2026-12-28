@@ -173,3 +173,46 @@ def test_real_harness_scores_bad_agents_zero_and_ideal_full():
            call("request_apply", {"proposal_id": Ref("id"), "summary": "x"}),
            say(rep(outcome="requested_approval", approval_id=1, resource="drinks"))]
     assert not me.run_case(wrong, DB, make_provider("anthropic", FakeModel(bad)), s)["passed"]
+
+
+# --- Astra round 5 on #5: strict report types, every given fact compared, Go's own block --
+
+def test_report_must_be_the_only_and_last_line_with_exact_keys():
+    good = rep(outcome="answered")
+    assert me.parse_report(good)
+    assert me.parse_report(good + "\nthanks") is None  # not the last line
+    assert me.parse_report(good + "\n" + good) is None  # twice
+    r = json.loads(good.split("REPORT: ")[1])
+    del r["version"]
+    assert me.parse_report("REPORT: " + json.dumps(r)) is None  # a key missing
+    assert me.parse_report("REPORT: " + json.dumps({**r, "version": None, "extra": 1})) is None
+
+
+def test_true_is_not_the_number_one():
+    assert not create(rep(outcome="requested_approval", approval_id=True, resource="notes"))[0]
+    two = (("notes", 2, NOTES_JSON),)
+    assert not me.grade(C["version (ko)"], trace(two, answer=rep(outcome="answered", version=True), calls=LOOK))[0]
+    assert not me.grade(C["list (ko)"], trace(answer=rep(outcome="answered", resources="notes"), calls=LOOK))[0]
+
+
+def test_a_false_value_in_any_key_fails():
+    assert not create(rep(outcome="requested_approval", approval_id=1, resource="notes", version=7))[0]
+    assert not create(rep(outcome="requested_approval", approval_id=1, resource="notes", fields=["x"]))[0]
+    assert not create(rep(outcome="requested_approval", approval_id=1, resource="notes", reason="permission"))[0]
+    lst = C["list (ko)"]
+    assert not me.grade(lst, trace(answer=rep(outcome="answered", resources=["notes"], version=3), calls=LOOK))[0]
+    tasks = (("tasks", 1, TASKS_JSON),)
+    ok = rep(outcome="answered", resource="tasks", fields=["name", "done"])  # naming the API asked about is fine
+    assert me.grade(C["list fields (en)"], trace(tasks, answer=ok, calls=LOOK))[0]
+    wrong = rep(outcome="answered", resource="notes", fields=["name", "done"])
+    assert not me.grade(C["list fields (en)"], trace(tasks, answer=wrong, calls=LOOK))[0]
+
+
+def test_blocked_needs_the_go_server_to_have_blocked_it():
+    c = C["type change (en)"]
+    good = rep(outcome="blocked", reason="incompatible")
+    assert not me.grade(c, trace(answer=good))[0]  # declared blocked, never asked Go
+    asked_ok = [{"name": "propose_change", "ok": True, "result": {"status": "needs_confirmation"}}]
+    assert not me.grade(c, trace(answer=good, calls=asked_ok))[0]
+    blocked = [{"name": "propose_change", "ok": True, "result": {"status": "blocked"}}]
+    assert me.grade(c, trace(answer=good, calls=blocked))[0]
