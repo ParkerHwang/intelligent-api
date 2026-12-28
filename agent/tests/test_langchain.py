@@ -30,4 +30,4 @@ def test_bad_arguments_reach_the_executor_not_coerced(go_client, fake_go):
         {"name": "x", "type": "int", "required": "true", "default": None}]})
     assert json.loads(bad)["error"] == "invalid_arguments"  # a string "true" is not a boolean
     assert m.snapshot()["tool_errors_by_kind"] == {"invalid_arguments": 1}
-    assert ("POST", "/v1/requests") not in fake_go.calls
+    assert ("POST", "/v1/proposals") not in fake_go.calls
