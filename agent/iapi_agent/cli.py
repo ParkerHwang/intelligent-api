@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from .auth import Role, add_user
-from .config import LOOPBACK_HOSTS, Settings
+from .config import LOOPBACK_HOSTS, Settings, provider_setup_problem
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,10 +41,21 @@ def main(argv: list[str] | None = None) -> int:
     if a.host not in LOOPBACK_HOSTS:
         print("refusing to listen on a non-loopback address", file=sys.stderr)
         return 2
+    problem = provider_setup_problem(dict(os.environ))
+    if problem:
+        kind, msg = problem
+        print(msg, file=sys.stderr)
+        if kind == "refuse":
+            return 2
     import uvicorn
 
-    from .app import create_app
-    uvicorn.run(create_app(Settings.from_env()), host=a.host, port=a.port, log_level="info")
+    from .app import MissingExtra, create_app
+    try:
+        app = create_app(Settings.from_env())
+    except MissingExtra as e:
+        print(e, file=sys.stderr)
+        return 2
+    uvicorn.run(app, host=a.host, port=a.port, log_level="info")
     return 0
 
 

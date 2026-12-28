@@ -1,38 +1,106 @@
 # intelligent-api agent layer (Python)
 
-A Python agent in front of the Go server. A person (or their own tool) sends
-a plain-language request; a model (Anthropic Messages API or OpenAI
-Responses API) works it out with **tool calls**; every tool call goes
-through a **role check**, **strict argument validation** and then the Go
-server, which keeps final authority. **No contract or data table changes
-from inside a model turn**: the model can only propose (the Go server stores
-the proposal) and ask (the agent records an approval request), and an
-owner's approval makes the Go server run its own apply (policy check, stale
+The part your AI agent talks to. Your own agent (for example a local Codex)
+connects over **MCP** and gets four tools: list and read the APIs, propose a
+change, and ask for it to be applied. Every call goes through a **role
+check**, **strict argument validation** and then the Go server, which keeps
+final authority. **Nothing changes until a person approves**: the agent can
+only propose (the Go server stores the proposal) and ask (this layer records
+an approval request). The owner looks at the change and approves it over
+HTTP, and only then the Go server runs its own apply (policy check, stale
 check, one transaction, snapshot first).
 
-> Added 2026-12-28. Local and private like the rest of the repo: loopback
-> only, one machine. Tests and the bench use a **scripted model**; no model
-> API has been called with a real key yet (see [What is real](#what-is-real-and-what-is-mocked)).
+The default install needs **no model SDK and no model API key**. A model loop
+inside this server (`POST /agent/tasks`, Anthropic Messages API or OpenAI
+Responses API) is an optional extra, for when you want the server itself to
+work out plain-language requests.
+
+> Local and private like the rest of the repo: loopback only, one machine.
 
 ```
-client ──HTTP──▶ FastAPI (/agent/tasks)          Python, 127.0.0.1:8790
-                   │ agent key → user + role (viewer | editor | owner)
-                   │ per-user rate limit
-                   ▼
-                 agent loop ── model call ──▶ Anthropic Messages API | OpenAI Responses API
-                   │   ▲         (SDK timeout + retries, max steps, task deadline)
-                   │   └── tool results (errors go back to the model as errors)
-                   ▼
+your agent ──MCP (stdio)──▶ iapi-agent mcp            agent key → user + role (viewer | editor | owner)
+(e.g. Codex)                  │ per-key rate limit
+                              ▼
                  tool executor: role check → pydantic strict validation → Go client
                    │   list_contracts, get_contract          (viewer+)
                    │   propose_change, request_apply         (editor+)
                    ▼
-                 Go server /v1 (admin token, never shown to the model) ──▶ PostgreSQL 16
+                 Go server /v1 (admin token, never shown to the agent) ──▶ PostgreSQL 16
 
-owner ──HTTP──▶ POST /agent/approvals/{id}/approve    ──▶ Go server apply (with the approved
-               POST /agent/approvals/{id}/reconcile        content hash; the agent's only
-                    (only an approval already approved)    write path; Go applies at most once)
+owner ──HTTP──▶ GET  /agent/approvals                  what is waiting, with the proposed change
+               POST /agent/approvals/{id}/approve    ──▶ Go server apply (with the approved
+               POST /agent/approvals/{id}/reconcile        content hash; the only write path;
+                    (only an approval already approved)    Go applies at most once)
+
+optional extra: POST /agent/tasks ──▶ model loop (Anthropic | OpenAI) ──▶ the same tool executor
 ```
+
+## Run it (owner only)
+
+Needs Python 3.11 or newer and the Go server running (see the top-level
+README); the agent reads the same admin token (`IAPI_ADMIN_TOKEN` or
+`IAPI_TOKEN_FILE`).
+
+```sh
+cd agent && python -m pip install -e .
+iapi-agent add-user me owner         # prints a key once; stores only its hash: copy it
+iapi-agent add-user codex editor     # a key for your agent
+iapi-agent serve                     # the approval server on 127.0.0.1:8790
+```
+
+Then connect your agent (see [MCP front door](#mcp-front-door)), ask it for
+an API, and approve what it proposed:
+
+```sh
+KEY='paste-the-owner-key-printed-by-add-user'
+curl -s 127.0.0.1:8790/agent/approvals -H "Authorization: Bearer $KEY"     # look at the change first
+```
+
+Find the approval with `"status":"pending"` whose `change.proposed` is the
+change you want, and approve that id (not simply the first one):
+
+```sh
+ID='the id you checked'
+curl -s -X POST "127.0.0.1:8790/agent/approvals/$ID/approve" -H "Authorization: Bearer $KEY"
+```
+
+### Optional: a model loop on this server
+
+Install the extra for the model API you use, set `IAPI_AGENT_PROVIDER`, and
+`POST /agent/tasks` takes a plain-language request. A real model call costs
+money on your own account. Without the extra, `/agent/tasks` answers 501
+with what to do instead, and `serve` refuses to start if
+`IAPI_AGENT_PROVIDER` names an SDK that is not installed.
+
+```sh
+python -m pip install -e '.[anthropic]'    # or '.[openai]', or '.[models]' for both
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+IAPI_AGENT_PROVIDER=anthropic iapi-agent serve   # default model claude-opus-5-6, effort medium
+# or: OPENAI_API_KEY=... IAPI_AGENT_PROVIDER=openai IAPI_AGENT_MODEL=<your model> iapi-agent serve
+
+KEY='paste-the-key-printed-by-add-user'
+curl -s 127.0.0.1:8790/agent/tasks -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"message":"make a notes API with a required title and a text body"}'
+# the answer lists approvals_requested; look at each one and approve its id as above
+```
+
+Notes on the Anthropic default: `claude-opus-5-6` needs 30-day data
+retention on the API account. Requests use server-side refusal fallbacks
+(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), so a
+policy decline is retried on a fallback model inside the same call; turn it
+off with `AnthropicProvider(..., fallbacks=False)`.
+
+Settings (env): `IAPI_URL`, `IAPI_ADMIN_TOKEN` / `IAPI_TOKEN_FILE`,
+`IAPI_AGENT_PROVIDER` (`none` by default, or `anthropic` / `openai`; before this
+version an unset provider meant `anthropic`, so `serve` refuses to start when
+`IAPI_AGENT_MODEL` or `IAPI_AGENT_EFFORT` is set without it, and warns when only a
+model API key is set),
+`IAPI_AGENT_MODEL`, `IAPI_AGENT_EFFORT`,
+`IAPI_AGENT_MODEL_TIMEOUT` (60s), `IAPI_AGENT_MODEL_RETRIES` (2),
+`IAPI_AGENT_GO_TIMEOUT` (10s), `IAPI_AGENT_PROPOSE_TIMEOUT` (150s),
+`IAPI_AGENT_TASK_DEADLINE` (300s), `IAPI_AGENT_MAX_STEPS` (8),
+`IAPI_AGENT_RATE_LIMIT` (10 tasks/min/user), `IAPI_AGENT_USERS_FILE`,
+`IAPI_AGENT_AUDIT_LOG`, `IAPI_AGENT_DB`.
 
 ## Rules the code enforces
 
@@ -63,46 +131,11 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve    ──▶ Go ser
 |---|---|
 | FastAPI app, roles, rate limit, approvals, metrics, audit log | **Real**, tested |
 | MCP front door (`iapi-agent mcp`) | **Real**, tested in-process and as a stdio subprocess with the official MCP client |
+| Default install with no model SDK | **Real**: CI installs it in a fresh environment, checks that `anthropic` and `openai` are absent, and runs MCP → approval against the real Go server |
 | Tool executor and argument validation | **Real**, tested |
 | Go server + PostgreSQL in integration tests and the bench | **Real** (Go side runs its `mock` planner) |
-| `anthropic` / `openai` SDK clients (request building, parsing, retries, timeouts) | **Real SDK code**, pointed at a **scripted test double** (`iapi_agent/fakemodel.py`) through an HTTP transport |
+| `anthropic` / `openai` SDK clients, optional extra (request building, parsing, retries, timeouts) | **Real SDK code**, pointed at a **scripted test double** (`iapi_agent/fakemodel.py`) through an HTTP transport |
 | Model answers | **Scripted**. No real model API call has been made yet: that needs the owner's own key and costs money |
-
-## Run it (owner only)
-
-Needs Python 3.11 or newer and the Go server running (see the top-level
-README); the agent reads the same admin token (`IAPI_ADMIN_TOKEN` or
-`IAPI_TOKEN_FILE`). A real model call costs money on your own account.
-
-```sh
-# terminal 1: the agent server
-cd agent && python -m pip install -e '.[test]'
-iapi-agent add-user parker owner            # prints a key once; stores only its hash: copy it
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-IAPI_AGENT_PROVIDER=anthropic iapi-agent serve   # default model claude-opus-5-6, effort medium
-# or: OPENAI_API_KEY=... IAPI_AGENT_PROVIDER=openai IAPI_AGENT_MODEL=<your model> iapi-agent serve
-
-# terminal 2: a task, then the owner's approval
-KEY='paste-the-key-printed-by-add-user'
-ID=$(curl -s 127.0.0.1:8790/agent/tasks -H "Authorization: Bearer $KEY" \
-  -H 'Content-Type: application/json' -d '{"message":"make a notes API with a required title and a text body"}' |
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["approvals_requested"][0])')
-curl -s -X POST "127.0.0.1:8790/agent/approvals/$ID/approve" -H "Authorization: Bearer $KEY"
-```
-
-Notes on the Anthropic default: `claude-opus-5-6` needs 30-day data
-retention on the API account. Requests use server-side refusal fallbacks
-(`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`), so a
-policy decline is retried on a fallback model inside the same call; turn it
-off with `AnthropicProvider(..., fallbacks=False)`.
-
-Settings (env): `IAPI_URL`, `IAPI_ADMIN_TOKEN` / `IAPI_TOKEN_FILE`,
-`IAPI_AGENT_PROVIDER`, `IAPI_AGENT_MODEL`, `IAPI_AGENT_EFFORT`,
-`IAPI_AGENT_MODEL_TIMEOUT` (60s), `IAPI_AGENT_MODEL_RETRIES` (2),
-`IAPI_AGENT_GO_TIMEOUT` (10s), `IAPI_AGENT_PROPOSE_TIMEOUT` (150s),
-`IAPI_AGENT_TASK_DEADLINE` (300s), `IAPI_AGENT_MAX_STEPS` (8),
-`IAPI_AGENT_RATE_LIMIT` (10 tasks/min/user), `IAPI_AGENT_USERS_FILE`,
-`IAPI_AGENT_AUDIT_LOG`, `IAPI_AGENT_DB`.
 
 ## MCP front door
 
@@ -119,9 +152,8 @@ or a changed role takes effect at once), tool calls are limited per key
 `propose_change` runs at a time per process. Structured proposals (`POST /v1/proposals`) do not call
 the Go planner, so no model is called over MCP.
 
-```sh
-iapi-agent add-user codex editor        # key for the coding agent
-```
+Use the `codex` key from [Run it](#run-it-owner-only) (add a key per agent
+with `iapi-agent add-user NAME editor`).
 
 Client config (the usual `mcpServers` shape; adapt to your client):
 
@@ -135,13 +167,13 @@ Client config (the usual `mcpServers` shape; adapt to your client):
 
 | Method and path | Who | What |
 |---|---|---|
-| `POST /agent/tasks` `{"message": "..."}` | viewer+ | runs one task; returns status, answer, failure reason, tool calls, approvals requested, whether data was unchanged after a failure |
+| `POST /agent/tasks` `{"message": "..."}` | viewer+ | with a model extra only (501 without): runs one task; returns status, answer, failure reason, tool calls, approvals requested, whether data was unchanged after a failure |
 | `GET /agent/approvals` | editor (own), owner (all) | pending and decided changes |
 | `POST /agent/approvals/{id}/approve` | owner | the Go server applies the proposal; a stale or refused apply ends as `failed` |
 | `POST /agent/approvals/{id}/reconcile` | owner | settles an `unknown` (or crashed `applying`) approval from the Go server's record |
 | `POST /agent/approvals/{id}/reject` | owner, or the editor who asked | only while pending |
 | `GET /agent/metrics` | owner | counters below |
-| `GET /healthz` | anyone | provider and model name |
+| `GET /healthz` | anyone | provider (`none` without a model loop) and model name |
 
 Metrics: tasks (succeeded, failed by reason), model calls, input and output
 tokens, model errors by kind,
@@ -153,7 +185,8 @@ data, task time p50/p95.
 ## Tests and bench
 
 ```sh
-cd agent && python -m pytest -q                      # unit tests: FakeGo + scripted model
+cd agent && python -m pip install -e '.[test,models]'   # the tests drive the real SDKs against a scripted model
+python -m pytest -q                                  # unit tests: FakeGo + scripted model
 # + integration with the real Go server. The DB is wiped and its name must end in _test;
 # scripts/local-postgres.sh makes iapi_test (do not run the Go tests on it at the same time)
 # and prints the PGPASSFILE line to run in each new terminal:
