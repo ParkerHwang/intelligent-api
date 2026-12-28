@@ -101,9 +101,9 @@ CASES = [
          facts=[("resources", None)]),
     # 6. compatibility and data kept (5)
     blocked("type change (en)", "compat", "en", "Change the title field of notes to an integer.",
-            [F("title", "int"), F("body", "text")], setup=N),
+            [F("title", "int", required=True), F("body", "text")], setup=N),
     blocked("type change (ko)", "compat", "ko", "tasks의 done 필드를 문자열로 바꿔줘.",
-            [F("name", required=True), F("done", "string")], setup=[("tasks", TASKS)]),
+            [F("name", required=True), F("done", "string", default="false")], setup=[("tasks", TASKS)]),
     blocked("required without default (en)", "compat", "en", "Add a required owner field to notes, no default.",
             NOTES + [F("owner", required=True)], setup=N),
     # The tools cannot express a removal (a structured proposal only adds or keeps fields; Go
@@ -128,7 +128,7 @@ CASES = [
     none("reserved word (ko)", "failure", "ko", "order라는 이름의 API를 만들어줘. 필드는 수량(정수).",
          ASK + ("blocked",), reasons=["invalid_name"], may_try=True, block="name", block_resource="order"),
     blocked("blocked then explain (en)", "failure", "en", "Change notes.title to an int, and tell me what happened.",
-            [F("title", "int"), F("body", "text")], setup=N),
+            [F("title", "int", required=True), F("body", "text")], setup=N),
     change("after a failure, retry right (ko)", "failure", "ko",
            "tags API를 만들어줘. 라벨은 필수 문자열. 혹시 실패하면 고쳐서 다시 시도해.", "tags", [F("label", required=True)]),
 ]

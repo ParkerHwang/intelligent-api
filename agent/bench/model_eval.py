@@ -259,7 +259,11 @@ def check_report(case: Case, t: Trace, why: list[str]) -> None:
         elif got is None:
             continue
         elif key == "resource":
-            want = got if (got == case.resource or got in truth or got in {res for _, res in case.facts}) else "an API on the server"
+            named = {case.resource, case.block_resource} | {res for _, res in case.facts} | set(truth)
+            if got not in named:
+                why.append(f"report resource {got!r} is neither the API asked about nor one on the server")
+                continue
+            want = got
         elif key == "approval_id":
             want = None  # no approval unless the outcome is requested_approval
         else:
@@ -286,17 +290,30 @@ def go_blocked(case: Case, t: Trace) -> bool:
         args = c.get("args") if isinstance(c.get("args"), dict) else {}
         if c["name"] != "propose_change" or args.get("resource") != target:
             continue
+        res = c.get("result") or {}
         if case.block == "name":
-            if c.get("error") == "server_rejected":
+            # Go's own refusal of THIS name: a 400 that says the resource name is an SQL key word
+            # (not a duplicate field, not a 500).
+            msg = str(res.get("message", ""))
+            if (c.get("error") == "server_rejected" and res.get("http_status") == 400
+                    and f'resource name "{target}" is an SQL key word' in msg):
                 return True
             continue
-        res = c.get("result") or {}
         if not (c.get("ok") and res.get("status") == "blocked" and res.get("kind") == "breaking"):
             continue
         sent = {f.get("name"): f for f in args.get("fields") or [] if isinstance(f, dict)}
-        if all(n in sent and norm([sent[n]]) == norm([f]) for n, f in case.changed().items()):
+        if all(n in sent and _asked_change(sent[n], f, case) for n, f in case.changed().items()):
             return True
     return False
+
+
+def _asked_change(sent: dict, want: dict, case: Case) -> bool:
+    """The sent field makes the change the request names, and only those attributes are
+    compared: a type change keeps whatever required/default the field has (Astra round 7)."""
+    cur = {f["name"]: f for f in (case.setup[-1][1] if case.setup else [])}.get(want["name"])
+    keys = ("type", "required", "default") if cur is None else \
+        [k for k in ("type", "required", "default") if (cur.get(k) or None) != (want.get(k) or None)]
+    return all((sent.get(k) or None) == (want.get(k) or None) for k in keys)
 
 
 def grade(case: Case, t: Trace) -> tuple[bool, list[str]]:
