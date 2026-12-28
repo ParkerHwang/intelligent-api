@@ -85,3 +85,34 @@ func TestPlannerFailureIsFixed503(t *testing.T) {
 		}
 	}
 }
+
+// The structured propose endpoint takes exactly {resource, fields}.
+func TestProposeFieldsBodyIsStrict(t *testing.T) {
+	h := (&Server{Engine: engine.New(nil, planner.MockPlanner{}), AdminToken: "secret"}).Handler()
+	for _, body := range []string{`{"resource":"notes","fields":[],"sql":"x"}`, `not json`, `{"resource":"notes"} {}`,
+		`{"resource":"notes"} x`, `{"resource":"notes"}]`,
+		`{"resource":"notes","fields":[{"name":"a","type":"text","extra":1}]}`} {
+		req := httptest.NewRequest("POST", "/v1/proposals", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d", body, rec.Code)
+		}
+	}
+}
+
+// The apply body is optional, but when sent it is {"content_sha256": <64 hex>} and nothing else.
+func TestApplyBodyIsStrict(t *testing.T) {
+	h := (&Server{Engine: engine.New(nil, planner.MockPlanner{}), AdminToken: "secret"}).Handler()
+	for _, body := range []string{`{"content_sha256":"abc"}`, `{"content_sha256":"` + strings.Repeat("A", 64) + `"}`,
+		`{"sha":"x"}`, `not json`, `{"content_sha256":""} {}`} {
+		req := httptest.NewRequest("POST", "/v1/proposals/1/apply", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d", body, rec.Code)
+		}
+	}
+}

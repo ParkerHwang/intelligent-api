@@ -1,0 +1,43 @@
+"""iapi-agent serve | add-user NAME ROLE"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .auth import Role, add_user
+from .config import LOOPBACK_HOSTS, Settings
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="iapi-agent")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sv = sub.add_parser("serve", help="run the agent HTTP server (loopback only)")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8790)
+    au = sub.add_parser("add-user", help="add an agent user; prints its key once")
+    au.add_argument("name")
+    au.add_argument("role", choices=[r.value for r in Role])
+    au.add_argument("--users-file", type=Path)
+    a = ap.parse_args(argv)
+
+    if a.cmd == "add-user":
+        path = a.users_file or Settings.__dataclass_fields__["users_file"].default_factory()  # type: ignore[misc]
+        key = add_user(path, a.name, Role(a.role))
+        print(f"added {a.name} ({a.role}) to {path}")
+        print(f"key (shown once, keep it private): {key}")
+        return 0
+
+    if a.host not in LOOPBACK_HOSTS:
+        print("refusing to listen on a non-loopback address", file=sys.stderr)
+        return 2
+    import uvicorn
+
+    from .app import create_app
+    uvicorn.run(create_app(Settings.from_env()), host=a.host, port=a.port, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -30,11 +30,12 @@ const (
 )
 
 var (
-	ErrNotFound      = errors.New("not found")
-	ErrNotPending    = errors.New("proposal is not pending")
-	ErrStale         = errors.New("resource changed since this proposal was made; ask again")
-	ErrNeedsDataLoss = errors.New("restore would lose data; confirm with the returned token")
-	ErrBadInput      = errors.New("bad input")
+	ErrNotFound       = errors.New("not found")
+	ErrNotPending     = errors.New("proposal is not pending")
+	ErrStale          = errors.New("resource changed since this proposal was made; ask again")
+	ErrContentChanged = errors.New("the proposal's content is not the one approved; nothing applied")
+	ErrNeedsDataLoss  = errors.New("restore would lose data; confirm with the returned token")
+	ErrBadInput       = errors.New("bad input")
 	// ErrPlannerUnavailable is the only text a planner failure ever shows a
 	// client: never the app-server's stderr, its error messages or the model's
 	// answer.
@@ -61,6 +62,9 @@ type Engine struct {
 	// transaction after the DDL and before commit. Returning an error must
 	// leave the database exactly as it was.
 	FailAfterDDL func(resource string) error
+	// BeforeApplyTx is a test hook: it runs in Apply after the first read of the
+	// proposal and before the transaction that locks it.
+	BeforeApplyTx func(id int64)
 }
 
 func New(db *pgxpool.Pool, p planner.Planner) *Engine { return &Engine{DB: db, Planner: p} }
@@ -102,6 +106,20 @@ type Proposal struct {
 	Proposed       *contract.Contract `json:"proposed,omitempty"`
 	Message        string             `json:"message"`
 	Error          string             `json:"error,omitempty"`
+	// ContentSHA256 identifies exactly the proposed contract. An approver sends it back with
+	// the apply, and Apply compares it inside the proposal's row lock.
+	ContentSHA256 string `json:"content_sha256,omitempty"`
+}
+
+// ContentHash is the SHA-256 (hex) of a proposed contract's JSON encoding. It is computed
+// by this server only, so clients never have to reproduce the encoding: they echo it.
+func ContentHash(c *contract.Contract) string {
+	if c == nil {
+		return ""
+	}
+	b, _ := json.Marshal(c)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Current returns the live contract for a resource, or nil.
@@ -170,6 +188,32 @@ func (e *Engine) Propose(ctx context.Context, request string) (*Proposal, error)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadInput, err)
 	}
+	return e.proposeIntent(ctx, request, intent)
+}
+
+// StructuredPlanner names proposals made from structured fields, with no
+// planner and no text parsing in between.
+const StructuredPlanner = "structured (fields given as JSON; no planner)"
+
+// ProposeFields proposes a resource definition from fields given directly,
+// so nothing is lost by turning them into text and parsing it back. The same
+// reuse rule, policy and validation as Propose apply.
+func (e *Engine) ProposeFields(ctx context.Context, resource string, fields []contract.Field) (*Proposal, error) {
+	if len(fields) == 0 || len(fields) > 40 {
+		return nil, fmt.Errorf("%w: 1 to 40 fields", ErrBadInput)
+	}
+	seen := map[string]bool{}
+	for _, f := range fields {
+		if seen[f.Name] {
+			return nil, fmt.Errorf("%w: field %q appears twice", ErrBadInput, f.Name)
+		}
+		seen[f.Name] = true
+	}
+	req, _ := json.Marshal(map[string]any{"resource": resource, "fields": fields})
+	return e.proposeIntent(ctx, string(req), planner.Intent{Action: "define", Resource: resource, Fields: fields, Planner: StructuredPlanner})
+}
+
+func (e *Engine) proposeIntent(ctx context.Context, request string, intent planner.Intent) (*Proposal, error) {
 	if !resourceName.MatchString(intent.Resource) {
 		return nil, fmt.Errorf("%w: resource name %q", ErrBadInput, intent.Resource)
 	}
@@ -224,7 +268,53 @@ func (e *Engine) Propose(ctx context.Context, request string) (*Proposal, error)
 		(request, planner, intent, kind, resource, from_version, proposed, reasons, status)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
 		request, intent.Planner, intentJSON, p.Kind, p.Resource, p.FromVersion, propJSON, reasonsJSON, p.Status).Scan(&p.ID)
+	p.ContentSHA256 = ContentHash(p.Proposed)
 	return p, err
+}
+
+// StoredProposal is a proposal as the server recorded it, with its current status.
+type StoredProposal struct {
+	ID          int64              `json:"id"`
+	Resource    string             `json:"resource"`
+	Kind        string             `json:"kind"`
+	Status      string             `json:"status"` // needs_confirmation | blocked | noop | applied | failed
+	FromVersion *int               `json:"from_version,omitempty"`
+	Proposed    *contract.Contract `json:"proposed,omitempty"`
+	Reasons     []string           `json:"reasons,omitempty"`
+	Error       string             `json:"error,omitempty"`
+	// ContentSHA256: see Proposal.ContentSHA256.
+	ContentSHA256 string `json:"content_sha256,omitempty"`
+}
+
+// ProposalByID reads one stored proposal, so a client that lost an apply
+// response can see whether it was applied.
+func (e *Engine) ProposalByID(ctx context.Context, id int64) (*StoredProposal, error) {
+	var p StoredProposal
+	var proposed, reasons []byte
+	var errText *string
+	err := e.DB.QueryRow(ctx, `SELECT id, resource, kind, status, from_version, proposed, reasons, error
+		FROM iapi.proposals WHERE id=$1`, id).Scan(&p.ID, &p.Resource, &p.Kind, &p.Status, &p.FromVersion, &proposed, &reasons, &errText)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(proposed) > 0 && string(proposed) != "null" {
+		var c contract.Contract
+		if err := json.Unmarshal(proposed, &c); err != nil {
+			return nil, err
+		}
+		p.Proposed = &c
+		p.ContentSHA256 = ContentHash(&c)
+	}
+	if len(reasons) > 0 {
+		_ = json.Unmarshal(reasons, &p.Reasons)
+	}
+	if errText != nil {
+		p.Error = *errText
+	}
+	return &p, nil
 }
 
 // overlay keeps current fields (taking a requested definition when the same
@@ -259,6 +349,14 @@ func fieldNames(fs []contract.Field) string {
 // Apply runs a pending create/extend proposal. Snapshot, DDL, contract and
 // bookkeeping all happen in one transaction: any failure rolls back all of it.
 func (e *Engine) Apply(ctx context.Context, id int64) (*contract.Contract, error) {
+	return e.ApplyChecked(ctx, id, "")
+}
+
+// ApplyChecked is Apply that, when wantSHA256 is set, applies only if the proposal's content
+// still hashes to it. The comparison runs inside the transaction, after the proposal row is
+// locked, on the content read under that lock, so nothing can change between the check and
+// the apply.
+func (e *Engine) ApplyChecked(ctx context.Context, id int64, wantSHA256 string) (*contract.Contract, error) {
 	var kind, resource, status string
 	var fromVersion *int
 	var proposedJSON []byte
@@ -281,16 +379,35 @@ func (e *Engine) Apply(ctx context.Context, id int64) (*contract.Contract, error
 		return nil, fmt.Errorf("%w: %v", ErrBadInput, err)
 	}
 
+	if e.BeforeApplyTx != nil {
+		e.BeforeApplyTx(id)
+	}
 	applyErr := pgx.BeginFunc(ctx, e.DB, func(tx pgx.Tx) error {
 		if err := lockResource(ctx, tx, resource, true); err != nil {
 			return err
 		}
-		var st string
-		if err := tx.QueryRow(ctx, `SELECT status FROM iapi.proposals WHERE id=$1 FOR UPDATE`, id).Scan(&st); err != nil {
+		var st, lockedKind, lockedResource string
+		var lockedJSON []byte
+		if err := tx.QueryRow(ctx, `SELECT status, kind, resource, proposed FROM iapi.proposals WHERE id=$1 FOR UPDATE`, id).
+			Scan(&st, &lockedKind, &lockedResource, &lockedJSON); err != nil {
 			return err
 		}
 		if st != "needs_confirmation" {
 			return fmt.Errorf("%w (status %s)", ErrNotPending, st)
+		}
+		if lockedKind != kind || lockedResource != resource {
+			return ErrContentChanged // the resource lock taken above would be the wrong one
+		}
+		// Use the content as read under the lock, never the copy read before it.
+		next = contract.Contract{}
+		if err := json.Unmarshal(lockedJSON, &next); err != nil {
+			return err
+		}
+		if err := next.Validate(); err != nil {
+			return fmt.Errorf("%w: %v", ErrBadInput, err)
+		}
+		if wantSHA256 != "" && ContentHash(&next) != wantSHA256 {
+			return ErrContentChanged
 		}
 		cur, err := e.Current(ctx, tx, resource)
 		if err != nil {
@@ -349,6 +466,10 @@ func (e *Engine) Apply(ctx context.Context, id int64) (*contract.Contract, error
 		_, err = tx.Exec(ctx, `UPDATE iapi.proposals SET status='applied' WHERE id=$1`, id)
 		return err
 	})
+	if errors.Is(applyErr, ErrContentChanged) {
+		// Refused for this caller only: the proposal itself did not fail, it was not the one approved.
+		return nil, applyErr
+	}
 	if applyErr != nil {
 		// The transaction is gone; record the failure on its own.
 		_, _ = e.DB.Exec(ctx, `UPDATE iapi.proposals SET status='failed', error=$2 WHERE id=$1 AND status='needs_confirmation'`, id, applyErr.Error())

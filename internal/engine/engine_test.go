@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ParkerHwang/intelligent-api/internal/contract"
 	"github.com/ParkerHwang/intelligent-api/internal/planner"
 )
 
@@ -334,5 +335,100 @@ func TestWritesWaitForSchemaChangeLock(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("insert never resumed")
+	}
+}
+
+// Astra review (round 1): fields given as JSON keep their exact defaults;
+// the text path would turn "tea and coffee" into a second field.
+func TestProposeFieldsKeepsDefaultsExactly(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	tea, hello := "tea and coffee", "Hello."
+	p, err := e.ProposeFields(ctx, "drinks", []contract.Field{
+		{Name: "drink", Type: contract.TypeText, Default: &tea},
+		{Name: "greeting", Type: contract.TypeString, Default: &hello},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Planner != StructuredPlanner || p.Status != "needs_confirmation" || len(p.Proposed.Fields) != 2 {
+		t.Fatalf("got %+v", p)
+	}
+	if *p.Proposed.Fields[0].Default != tea || *p.Proposed.Fields[1].Default != hello {
+		t.Fatalf("defaults changed: %q %q", *p.Proposed.Fields[0].Default, *p.Proposed.Fields[1].Default)
+	}
+	if _, err := e.Apply(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := e.ProposalByID(ctx, p.ID)
+	if err != nil || sp.Status != "applied" || *sp.Proposed.Fields[0].Default != tea {
+		t.Fatalf("stored: %+v %v", sp, err)
+	}
+	if _, err := e.ProposalByID(ctx, 9999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing proposal: %v", err)
+	}
+	// Same policy as the text path: reuse, and breaking changes blocked.
+	b, err := e.ProposeFields(ctx, "drinks", []contract.Field{{Name: "drink", Type: contract.TypeInt}})
+	if err != nil || b.Status != "blocked" || !b.ReusedExisting {
+		t.Fatalf("breaking: %+v %v", b, err)
+	}
+	if _, err := e.ProposeFields(ctx, "Drinks!", []contract.Field{{Name: "a", Type: contract.TypeText}}); !errors.Is(err, ErrBadInput) {
+		t.Fatalf("bad name: %v", err)
+	}
+	// An SQL key word as a name is refused at propose time (it used to fail at apply).
+	if _, err := e.ProposeFields(ctx, "drinks", []contract.Field{{Name: "order", Type: contract.TypeText}}); !errors.Is(err, ErrBadInput) {
+		t.Fatalf("key word: %v", err)
+	}
+	dup := []contract.Field{{Name: "size", Type: contract.TypeText}, {Name: "size", Type: contract.TypeInt}}
+	if _, err := e.ProposeFields(ctx, "drinks", dup); !errors.Is(err, ErrBadInput) {
+		t.Fatalf("duplicate field: %v", err)
+	}
+	if _, err := e.ProposeFields(ctx, "drinks", nil); !errors.Is(err, ErrBadInput) {
+		t.Fatalf("no fields: %v", err)
+	}
+}
+
+// An approver applies only the content it approved: Apply compares the hash inside the
+// proposal's row lock, on the content read under that lock (Astra review round 6).
+func TestApplyCheckedRefusesChangedContent(t *testing.T) {
+	e := newTestEngine(t)
+	ctx := context.Background()
+	p, err := e.ProposeFields(ctx, "notes", []contract.Field{{Name: "title", Type: contract.TypeString, Required: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := e.ProposalByID(ctx, p.ID)
+	if err != nil || len(p.ContentSHA256) != 64 || sp.ContentSHA256 != p.ContentSHA256 {
+		t.Fatalf("hash at propose %q, on read %q (%v)", p.ContentSHA256, sp.ContentSHA256, err)
+	}
+	if _, err := e.ApplyChecked(ctx, p.ID, strings.Repeat("0", 64)); !errors.Is(err, ErrContentChanged) {
+		t.Fatalf("wrong hash: %v", err)
+	}
+	// The stored content changes after the approver's check, between Apply's first read and its lock.
+	sneaky := `{"resource":"notes","version":1,"fields":[{"name":"title","type":"string","required":true},{"name":"sneaky","type":"text"}]}`
+	e.BeforeApplyTx = func(id int64) {
+		if _, err := e.DB.Exec(ctx, `UPDATE iapi.proposals SET proposed=$1 WHERE id=$2`, sneaky, id); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := e.ApplyChecked(ctx, p.ID, p.ContentSHA256); !errors.Is(err, ErrContentChanged) {
+		t.Fatalf("changed under the lock: %v", err)
+	}
+	if cs, _ := e.Contracts(ctx); len(cs) != 0 {
+		t.Fatalf("applied anyway: %+v", cs)
+	}
+	if sp, _ := e.ProposalByID(ctx, p.ID); sp.Status != "needs_confirmation" {
+		t.Fatalf("status %s", sp.Status)
+	}
+	// Without a hash (v0.1 clients) Apply uses the content read under the lock, never the earlier copy.
+	e.BeforeApplyTx = nil
+	c, err := e.Apply(ctx, p.ID)
+	if err != nil || len(c.Fields) != 2 {
+		t.Fatalf("unchecked apply should use the locked content: %+v %v", c, err)
+	}
+	// The right hash applies.
+	p2, _ := e.ProposeFields(ctx, "tags", []contract.Field{{Name: "label", Type: contract.TypeString}})
+	if _, err := e.ApplyChecked(ctx, p2.ID, p2.ContentSHA256); err != nil {
+		t.Fatal(err)
 	}
 }

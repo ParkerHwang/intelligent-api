@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // FieldType is the small, closed set of types v1 supports.
@@ -65,10 +66,31 @@ var ident = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
 var reserved = map[string]bool{"id": true, "created_at": true}
 
+// sqlReserved are PostgreSQL's reserved key words. Names are placed in SQL
+// unquoted, so one of these as a resource or field name would make the DDL
+// fail at apply time; refuse it at propose time instead.
+var sqlReserved = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`all analyse analyze and any array as asc asymmetric authorization binary both
+		case cast check collate collation column concurrently constraint create cross current_catalog
+		current_date current_role current_schema current_time current_timestamp current_user default
+		deferrable desc distinct do else end except false fetch for foreign freeze from full grant group
+		having ilike in initially inner intersect into is isnull join lateral leading left like limit
+		localtime localtimestamp natural not notnull null offset on only or order outer overlaps placing
+		primary references returning right select session_user similar some symmetric system_user table
+		tablesample then to trailing true union unique user using variadic verbose when where window with`) {
+		sqlReserved[w] = true
+	}
+}
+
 // Validate checks names, types and defaults. It never trusts planner output.
 func (c Contract) Validate() error {
 	if !ident.MatchString(c.Resource) {
 		return fmt.Errorf("resource name %q must match %s", c.Resource, ident)
+	}
+	if sqlReserved[c.Resource] {
+		return fmt.Errorf("resource name %q is an SQL key word", c.Resource)
 	}
 	if len(c.Fields) == 0 {
 		return fmt.Errorf("resource %q needs at least one field", c.Resource)
@@ -80,6 +102,9 @@ func (c Contract) Validate() error {
 		}
 		if reserved[f.Name] {
 			return fmt.Errorf("field name %q is reserved", f.Name)
+		}
+		if sqlReserved[f.Name] {
+			return fmt.Errorf("field name %q is an SQL key word", f.Name)
 		}
 		if seen[f.Name] {
 			return fmt.Errorf("field %q appears twice", f.Name)

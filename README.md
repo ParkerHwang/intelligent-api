@@ -7,6 +7,15 @@ against its own rules, reuses what already exists, and owns the database.
 > **Status: first local demo.** One person, one project, loopback only
 > (127.0.0.1 / ::1). The server-side AI is a **mock** (see below). Not for real data.
 
+## Agent layer (Python, added 2026-12-28)
+
+[`agent/`](agent/README.md) puts a tool-calling agent in front of the Go
+server: FastAPI, the Anthropic Messages API or OpenAI Responses API, four
+tools with role checks and strict argument validation, and an owner's
+approval before the Go server applies anything. Tests and the bench use a
+scripted model behind the real SDK clients; measured results are in
+[docs/agent-layer.md](docs/agent-layer.md).
+
 ## What the first demo shows
 
 1. **One request makes one API.** `create notes with title!, body:text`
@@ -145,3 +154,4 @@ IAPI_REQUIRE_DB=1 go test -count=1 -v ./...   # IAPI_REQUIRE_DB=1: DB tests fail
 - `internal/api` — HTTP handlers
 - `cmd/intelligent-api` — server binary (loopback listen only; refuses a superuser/createdb/createrole/bypassrls DB role)
 - `docs/first-demo.md` — evidence from the run this PR was built on
+- `agent/` — Python agent layer (FastAPI, tool calling, roles, approvals); `docs/agent-layer.md` — its design and bench results

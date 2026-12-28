@@ -1,0 +1,92 @@
+"""Settings, read from the environment. Secrets are never logged or repr'd."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def default_token_file() -> Path:
+    return Path.home() / ".intelligent-api" / "admin-token"
+
+
+def read_admin_token(env: dict[str, str] | None = None) -> str:
+    """Same lookup as the Go server: IAPI_ADMIN_TOKEN, else the token file."""
+    env = os.environ if env is None else env
+    if env.get("IAPI_ADMIN_TOKEN"):
+        return env["IAPI_ADMIN_TOKEN"]
+    path = Path(env.get("IAPI_TOKEN_FILE") or default_token_file())
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        raise SystemExit(f"admin token not found: set IAPI_ADMIN_TOKEN or start the Go server once so it writes {path}")
+
+
+def require_loopback_url(url: str) -> str:
+    host = urlsplit(url).hostname or ""
+    if host not in LOOPBACK_HOSTS:
+        raise ValueError(f"the Go server URL must be loopback (127.0.0.1, ::1, localhost), got host {host!r}")
+    return url.rstrip("/")
+
+
+@dataclass(frozen=True)
+class Settings:
+    go_url: str = "http://127.0.0.1:8787"
+    admin_token: str = field(default="", repr=False)
+    provider: str = "anthropic"  # anthropic | openai
+    model: str = ""
+    effort: str | None = None
+    model_timeout_s: float = 60.0
+    model_max_retries: int = 2
+    go_timeout_s: float = 10.0
+    # A propose call runs the Go planner, which may be a real model turn
+    # (default limit 2m in the Go server), so it gets a longer budget.
+    propose_timeout_s: float = 150.0
+    task_deadline_s: float = 300.0
+    max_steps: int = 8
+    max_tool_calls_per_turn: int = 8
+    rate_limit_per_minute: int = 10
+    users_file: Path = field(default_factory=lambda: Path.home() / ".intelligent-api" / "agent-users.json")
+    audit_log: Path | None = None
+    # Approvals and the agent's proposal record. ":memory:" for library use and tests;
+    # from_env uses a file so the HTTP server and the MCP server share it.
+    ledger_path: str = ":memory:"
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
+        env = os.environ if env is None else env
+        provider = env.get("IAPI_AGENT_PROVIDER", "anthropic")
+        if provider not in ("anthropic", "openai"):
+            raise ValueError("IAPI_AGENT_PROVIDER must be anthropic or openai")
+        model = env.get("IAPI_AGENT_MODEL", "")
+        if not model:
+            if provider == "openai":
+                raise ValueError("set IAPI_AGENT_MODEL to the OpenAI model you use (no default is assumed)")
+            model = "claude-opus-5-6"
+        effort = env.get("IAPI_AGENT_EFFORT") or ("medium" if provider == "anthropic" else None)
+
+        def num(name: str, default: float) -> float:
+            return float(env.get(name, default))
+
+        audit = env.get("IAPI_AGENT_AUDIT_LOG")
+        return cls(
+            go_url=require_loopback_url(env.get("IAPI_URL", "http://127.0.0.1:8787")),
+            admin_token=read_admin_token(env),
+            provider=provider,
+            model=model,
+            effort=effort,
+            model_timeout_s=num("IAPI_AGENT_MODEL_TIMEOUT", 60),
+            model_max_retries=int(num("IAPI_AGENT_MODEL_RETRIES", 2)),
+            go_timeout_s=num("IAPI_AGENT_GO_TIMEOUT", 10),
+            propose_timeout_s=num("IAPI_AGENT_PROPOSE_TIMEOUT", 150),
+            task_deadline_s=num("IAPI_AGENT_TASK_DEADLINE", 300),
+            max_steps=int(num("IAPI_AGENT_MAX_STEPS", 8)),
+            rate_limit_per_minute=int(num("IAPI_AGENT_RATE_LIMIT", 10)),
+            users_file=Path(env.get("IAPI_AGENT_USERS_FILE") or Path.home() / ".intelligent-api" / "agent-users.json"),
+            audit_log=Path(audit) if audit else None,
+            ledger_path=env.get("IAPI_AGENT_DB") or str(Path.home() / ".intelligent-api" / "agent.db"),
+        )
