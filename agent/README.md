@@ -44,7 +44,9 @@ owner ──HTTP──▶ POST /agent/approvals/{id}/approve ──▶ Go server
 | One approval runs the Go apply at most once: pending → applying is a single conditional UPDATE in SQLite, a reject only works while pending, and only one open approval can exist per proposal (unique index) | `approvals.py` |
 | Fields go to the Go server as JSON (`POST /v1/proposals`), never as text for a planner to parse, so defaults like `"tea and coffee"` arrive exactly as given | `goclient.py`, Go `ProposeFields` |
 | The owner is shown the change as the Go server validated it (kind, fields, types, defaults, from-version), and at approval the layer reads the proposal back from Go and refuses if it is no longer exactly that, or no longer pending | `approvals.py` |
-| An apply answer is trusted only if it confirms the apply. A lost or odd answer is settled by reading the proposal back from Go (`applied` or `failed`); if that read fails too the approval is `unknown` until `POST /agent/approvals/{id}/reconcile` | `approvals.py` |
+| An apply answer is trusted only if it confirms the apply. A lost or odd answer is settled by reading the proposal back from Go, but only a final Go state settles it (`applied`, or `failed`/`blocked`/`noop`); `needs_confirmation` may mean Go's apply is still running, so the approval stays `unknown`. `POST /agent/approvals/{id}/reconcile` reads again and, if Go still shows `needs_confirmation`, sends the approved apply again: Go locks the proposal row, so a second apply can never apply twice (tested against the real server) | `approvals.py` |
+| A decision and its proposal's recorded status change in one transaction, and the check that a proposal may still be requested runs in the same transaction as the request | `approvals.py` |
+| The record file has a format version; a file from an older version is refused with a clear message, unchanged | `approvals.py` |
 | A failed task withdraws (cancels) the approvals it asked for; an applied or rejected proposal cannot be asked for again; the same failing call twice in one task stops the task; an answer that arrives after the deadline is neither accepted nor acted on | `loop.py`, `tools.py` |
 | Records are scoped to the Go server URL, so a record made against another server is never looked up by id | `approvals.py` |
 | After every failed task (and every failed approval) the layer re-reads each live contract's version plus its row count and md5 from the Go server and compares with the state before; the result is in the task answer and in metrics | `loop.py`, `approvals.py` |
@@ -103,7 +105,8 @@ HTTP server. There is **no approve tool over MCP, for any role**: approving
 stays a person's step. The key is checked again on every call (a removed key
 or a changed role takes effect at once), tool calls are limited per key
 (`IAPI_AGENT_MCP_RATE_LIMIT`, 30 a minute, per process), and only one
-`propose_change` runs at a time, since a proposal may run a paid planner.
+`propose_change` runs at a time per process. Structured proposals (`POST /v1/proposals`) do not call
+the Go planner, so no model is called over MCP.
 
 ```sh
 iapi-agent add-user codex editor        # key for the coding agent

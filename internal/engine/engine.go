@@ -184,6 +184,13 @@ func (e *Engine) ProposeFields(ctx context.Context, resource string, fields []co
 	if len(fields) == 0 || len(fields) > 40 {
 		return nil, fmt.Errorf("%w: 1 to 40 fields", ErrBadInput)
 	}
+	seen := map[string]bool{}
+	for _, f := range fields {
+		if seen[f.Name] {
+			return nil, fmt.Errorf("%w: field %q appears twice", ErrBadInput, f.Name)
+		}
+		seen[f.Name] = true
+	}
 	req, _ := json.Marshal(map[string]any{"resource": resource, "fields": fields})
 	return e.proposeIntent(ctx, string(req), planner.Intent{Action: "define", Resource: resource, Fields: fields, Planner: StructuredPlanner})
 }

@@ -90,6 +90,7 @@ func TestPlannerFailureIsFixed503(t *testing.T) {
 func TestProposeFieldsBodyIsStrict(t *testing.T) {
 	h := (&Server{Engine: engine.New(nil, planner.MockPlanner{}), AdminToken: "secret"}).Handler()
 	for _, body := range []string{`{"resource":"notes","fields":[],"sql":"x"}`, `not json`, `{"resource":"notes"} {}`,
+		`{"resource":"notes"} x`, `{"resource":"notes"}]`,
 		`{"resource":"notes","fields":[{"name":"a","type":"text","extra":1}]}`} {
 		req := httptest.NewRequest("POST", "/v1/proposals", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer secret")
