@@ -33,6 +33,28 @@ def require_loopback_url(url: str) -> str:
     return url.rstrip("/")
 
 
+def provider_setup_problem(env: dict[str, str]) -> tuple[str, str] | None:
+    """Old setups ran Anthropic when IAPI_AGENT_PROVIDER was unset. Now unset means no model loop.
+
+    Returns ("refuse" | "warn", message), or None. A model setting with no provider is
+    ambiguous, so serve refuses until IAPI_AGENT_PROVIDER says which. A model API key alone
+    may belong to other tools, so it only gets a warning.
+    """
+    if env.get("IAPI_AGENT_PROVIDER"):
+        return None
+    how = ("set IAPI_AGENT_PROVIDER=anthropic or openai (and install iapi-agent[anthropic] or "
+           "iapi-agent[openai]) to run the model loop here, or IAPI_AGENT_PROVIDER=none to run without it")
+    old = [k for k in ("IAPI_AGENT_MODEL", "IAPI_AGENT_EFFORT") if env.get(k)]
+    if old:
+        return "refuse", (f"{' and '.join(old)} {'is' if len(old) == 1 else 'are'} set but IAPI_AGENT_PROVIDER "
+                          f"is not; it no longer defaults to anthropic. {how[0].upper() + how[1:]}")
+    keys = [k for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY") if env.get(k)]
+    if keys:
+        return "warn", (f"note: {' and '.join(keys)} {'is' if len(keys) == 1 else 'are'} set but no model "
+                        f"loop runs here, because IAPI_AGENT_PROVIDER is not set. To use one, {how}")
+    return None
+
+
 @dataclass(frozen=True)
 class Settings:
     go_url: str = "http://127.0.0.1:8787"

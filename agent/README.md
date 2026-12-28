@@ -45,7 +45,7 @@ README); the agent reads the same admin token (`IAPI_ADMIN_TOKEN` or
 
 ```sh
 cd agent && python -m pip install -e .
-iapi-agent add-user parker owner     # prints a key once; stores only its hash: copy it
+iapi-agent add-user me owner         # prints a key once; stores only its hash: copy it
 iapi-agent add-user codex editor     # a key for your agent
 iapi-agent serve                     # the approval server on 127.0.0.1:8790
 ```
@@ -56,7 +56,14 @@ an API, and approve what it proposed:
 ```sh
 KEY='paste-the-owner-key-printed-by-add-user'
 curl -s 127.0.0.1:8790/agent/approvals -H "Authorization: Bearer $KEY"     # look at the change first
-curl -s -X POST 127.0.0.1:8790/agent/approvals/1/approve -H "Authorization: Bearer $KEY"   # then approve it
+```
+
+Find the approval with `"status":"pending"` whose `change.proposed` is the
+change you want, and approve that id (not simply the first one):
+
+```sh
+ID='the id you checked'
+curl -s -X POST "127.0.0.1:8790/agent/approvals/$ID/approve" -H "Authorization: Bearer $KEY"
 ```
 
 ### Optional: a model loop on this server
@@ -76,7 +83,7 @@ IAPI_AGENT_PROVIDER=anthropic iapi-agent serve   # default model claude-opus-5-6
 KEY='paste-the-key-printed-by-add-user'
 curl -s 127.0.0.1:8790/agent/tasks -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' -d '{"message":"make a notes API with a required title and a text body"}'
-# the answer lists approvals_requested; look at them and approve as above
+# the answer lists approvals_requested; look at each one and approve its id as above
 ```
 
 Notes on the Anthropic default: `claude-opus-5-6` needs 30-day data
@@ -86,7 +93,10 @@ policy decline is retried on a fallback model inside the same call; turn it
 off with `AnthropicProvider(..., fallbacks=False)`.
 
 Settings (env): `IAPI_URL`, `IAPI_ADMIN_TOKEN` / `IAPI_TOKEN_FILE`,
-`IAPI_AGENT_PROVIDER` (`none` by default, or `anthropic` / `openai`),
+`IAPI_AGENT_PROVIDER` (`none` by default, or `anthropic` / `openai`; before this
+version an unset provider meant `anthropic`, so `serve` refuses to start when
+`IAPI_AGENT_MODEL` or `IAPI_AGENT_EFFORT` is set without it, and warns when only a
+model API key is set),
 `IAPI_AGENT_MODEL`, `IAPI_AGENT_EFFORT`,
 `IAPI_AGENT_MODEL_TIMEOUT` (60s), `IAPI_AGENT_MODEL_RETRIES` (2),
 `IAPI_AGENT_GO_TIMEOUT` (10s), `IAPI_AGENT_PROPOSE_TIMEOUT` (150s),
@@ -144,9 +154,8 @@ or a changed role takes effect at once), tool calls are limited per key
 `propose_change` runs at a time per process. Structured proposals (`POST /v1/proposals`) do not call
 the Go planner, so no model is called over MCP.
 
-```sh
-iapi-agent add-user codex editor        # key for the coding agent
-```
+Use the `codex` key from [Run it](#run-it-owner-only) (add a key per agent
+with `iapi-agent add-user NAME editor`).
 
 Client config (the usual `mcpServers` shape; adapt to your client):
 
