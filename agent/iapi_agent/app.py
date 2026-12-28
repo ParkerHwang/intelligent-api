@@ -1,6 +1,6 @@
 """FastAPI front door of the agent layer.
 
-POST /agent/tasks                 run one agent task (viewer+)
+POST /agent/tasks                 run one agent task (viewer+); only with a model extra installed
 GET  /agent/approvals             changes waiting for an owner (editor: own, owner: all)
 POST /agent/approvals/{id}/approve  owner only: the Go server applies the proposal
 POST /agent/approvals/{id}/reject   owner, or the editor who asked
@@ -31,11 +31,27 @@ class TaskIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
 
-def build_provider(s: Settings) -> Provider:
-    if s.provider == "anthropic":
-        from .providers.anthropic_messages import AnthropicProvider
-        return AnthropicProvider(s.model, s.effort, timeout_s=s.model_timeout_s, max_retries=s.model_max_retries)
-    from .providers.openai_responses import OpenAIProvider
+NO_MODEL_LOOP = ("this server runs without a model loop. Connect your own agent to the tools "
+                 "with `iapi-agent mcp`, or install iapi-agent[anthropic] or iapi-agent[openai] "
+                 "and set IAPI_AGENT_PROVIDER to run tasks here")
+
+
+class MissingExtra(RuntimeError):
+    """IAPI_AGENT_PROVIDER names a model API whose SDK is not installed."""
+
+
+def build_provider(s: Settings) -> Provider | None:
+    if s.provider == "none":
+        return None
+    try:
+        if s.provider == "anthropic":
+            from .providers.anthropic_messages import AnthropicProvider
+            return AnthropicProvider(s.model, s.effort, timeout_s=s.model_timeout_s, max_retries=s.model_max_retries)
+        from .providers.openai_responses import OpenAIProvider
+    except ImportError as e:
+        raise MissingExtra(f"IAPI_AGENT_PROVIDER={s.provider} needs the {s.provider} SDK: "
+                           f"pip install 'iapi-agent[{s.provider}]' (or unset IAPI_AGENT_PROVIDER "
+                           f"to run without a model loop)") from e
     return OpenAIProvider(s.model, s.effort, timeout_s=s.model_timeout_s, max_retries=s.model_max_retries)
 
 
@@ -45,12 +61,13 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
     clock = clock or time.monotonic
     app = FastAPI(title="intelligent-api agent", version="0.1.0")
     go = go or GoClient(settings.go_url, settings.admin_token, settings.go_timeout_s, settings.propose_timeout_s)
-    provider = provider or build_provider(settings)
+    if provider is None:
+        provider = build_provider(settings)
     users = users or UserStore.load(settings.users_file)
     metrics, audit = Metrics(), Audit(settings.audit_log)
     ledger = ledger or Ledger(settings.ledger_path, scope=settings.go_url)
     limiter = RateLimiter(settings.rate_limit_per_minute, clock=clock)
-    runner = AgentRunner(settings, provider, go, ledger, metrics, audit, clock=clock)
+    runner = AgentRunner(settings, provider, go, ledger, metrics, audit, clock=clock) if provider else None
     app.state.metrics, app.state.audit, app.state.ledger, app.state.runner = metrics, audit, ledger, runner
 
     def current_user(request: Request, authorization: Annotated[str | None, Header()] = None) -> User:
@@ -72,10 +89,14 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
 
     @app.get("/healthz")
     def healthz():
+        if provider is None:
+            return {"ok": True, "provider": "none", "model": None}
         return {"ok": True, "provider": provider.name, "model": provider.model}
 
     @app.post("/agent/tasks")
     def post_task(body: TaskIn, user: Annotated[User, Depends(current_user)]):
+        if runner is None:
+            return JSONResponse({"error": "no_model_loop", "message": NO_MODEL_LOOP}, status_code=501)
         wait = limiter.check(user.name)
         if wait is not None:
             metrics.inc("rate_limited_requests")

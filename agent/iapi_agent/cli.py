@@ -43,8 +43,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     import uvicorn
 
-    from .app import create_app
-    uvicorn.run(create_app(Settings.from_env()), host=a.host, port=a.port, log_level="info")
+    from .app import MissingExtra, create_app
+    try:
+        app = create_app(Settings.from_env())
+    except MissingExtra as e:
+        print(e, file=sys.stderr)
+        return 2
+    uvicorn.run(app, host=a.host, port=a.port, log_level="info")
     return 0
 
 

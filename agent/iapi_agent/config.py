@@ -37,7 +37,9 @@ def require_loopback_url(url: str) -> str:
 class Settings:
     go_url: str = "http://127.0.0.1:8787"
     admin_token: str = field(default="", repr=False)
-    provider: str = "anthropic"  # anthropic | openai
+    # none: no model loop here; your own agent calls the tools over MCP.
+    # anthropic | openai: POST /agent/tasks runs a loop (needs that extra installed).
+    provider: str = "none"
     model: str = ""
     effort: str | None = None
     model_timeout_s: float = 60.0
@@ -59,15 +61,17 @@ class Settings:
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
         env = os.environ if env is None else env
-        provider = env.get("IAPI_AGENT_PROVIDER", "anthropic")
-        if provider not in ("anthropic", "openai"):
-            raise ValueError("IAPI_AGENT_PROVIDER must be anthropic or openai")
+        provider = env.get("IAPI_AGENT_PROVIDER") or "none"
+        if provider not in ("none", "anthropic", "openai"):
+            raise ValueError("IAPI_AGENT_PROVIDER must be none, anthropic or openai")
         model = env.get("IAPI_AGENT_MODEL", "")
-        if not model:
+        if provider == "none":
+            model = ""
+        elif not model:
             if provider == "openai":
                 raise ValueError("set IAPI_AGENT_MODEL to the OpenAI model you use (no default is assumed)")
             model = "claude-opus-5-6"
-        effort = env.get("IAPI_AGENT_EFFORT") or ("medium" if provider == "anthropic" else None)
+        effort = None if provider == "none" else env.get("IAPI_AGENT_EFFORT") or ("medium" if provider == "anthropic" else None)
 
         def num(name: str, default: float) -> float:
             return float(env.get(name, default))

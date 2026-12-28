@@ -1,7 +1,7 @@
 [project]
 name = "iapi-agent"
 version = "0.1.0"
-description = "Python agent layer for intelligent-api: FastAPI, tool calling against the Go server, permission and approval checks"
+description = "Agent layer for intelligent-api: MCP tools for your local agent, and an approval server so a person approves each change"
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
@@ -9,12 +9,15 @@ dependencies = [
   "uvicorn>=0.58,<1",
   "httpx>=0.29,<1",
   "pydantic>=2.14,<3",
-  "anthropic>=2.25,<3",
-  "openai>=3.76,<4",
   "mcp>=2.4,<3",
 ]
 
 [project.optional-dependencies]
+# The server's own model loop (POST /agent/tasks) is an extra. Without it the
+# approval server and the MCP tools work with no model SDK and no model key.
+anthropic = ["anthropic>=2.25,<3"]
+openai = ["openai>=3.76,<4"]
+models = ["iapi-agent[anthropic,openai]"]
 test = ["pytest>=9.2,<10"]
 
 [project.scripts]

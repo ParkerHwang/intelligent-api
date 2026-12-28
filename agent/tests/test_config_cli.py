@@ -18,7 +18,11 @@ def test_loopback_only():
 
 def test_settings_defaults_and_openai_needs_a_model():
     s = Settings.from_env({"IAPI_ADMIN_TOKEN": "secret-admin-token-xyz"})
-    assert (s.provider, s.model, s.effort) == ("anthropic", "claude-opus-5-6", "medium")
+    assert (s.provider, s.model, s.effort) == ("none", "", None)  # no model loop unless asked for
+    a = Settings.from_env({"IAPI_ADMIN_TOKEN": "t", "IAPI_AGENT_PROVIDER": "anthropic"})
+    assert (a.provider, a.model, a.effort) == ("anthropic", "claude-opus-5-6", "medium")
+    with pytest.raises(ValueError):
+        Settings.from_env({"IAPI_ADMIN_TOKEN": "t", "IAPI_AGENT_PROVIDER": "gemini"})
     assert s.admin_token == "secret-admin-token-xyz" and "secret-admin-token-xyz" not in repr(s)
     with pytest.raises(ValueError):
         Settings.from_env({"IAPI_ADMIN_TOKEN": "t", "IAPI_AGENT_PROVIDER": "openai"})
