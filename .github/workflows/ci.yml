@@ -91,3 +91,7 @@ jobs:
         env:
           IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
         run: python agent/bench/run_bench.py --out agent-bench.json
+      - name: Model eval harness, dry run (scripted ideal answers; no model API, no spend)
+        env:
+          IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
+        run: python agent/bench/model_eval.py --dry-run --set all --out agent-eval-dry.json
