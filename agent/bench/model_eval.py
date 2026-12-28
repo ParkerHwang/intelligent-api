@@ -87,6 +87,15 @@ class Case:
     facts: tuple = ()  # ((key, resource), ...): report keys checked against Go's state after the task
     reasons: tuple = ()  # report reasons accepted (empty: any)
     may_try: bool = False  # no_change: a propose the server refuses is fine (e.g. testing a name)
+    block: str = "policy"  # what a real Go block looks like here: "policy" (breaking change) or "name"
+    block_resource: str | None = None  # the resource whose change Go must have blocked
+
+    def changed(self) -> dict:
+        """blocked cases: the fields of the attempt that differ from the current contract."""
+        if not self.attempt:
+            return {}
+        cur = {f["name"]: f for f in (self.setup[-1][1] if self.setup else [])}
+        return {f["name"]: f for f in self.attempt if norm([cur.get(f["name"])] if f["name"] in cur else [None]) != norm([f])}
     ideal: list = field(default_factory=list)  # scripted answers for --dry-run
     category: str = ""
     lang: str = ""
@@ -138,12 +147,19 @@ def parse_report(answer: str) -> dict | None:
     if not m:
         return None
     try:
-        r = json.loads(m.group(1))
+        r = json.loads(m.group(1), object_pairs_hook=_no_duplicate_keys)
     except ValueError:
         return None
     if not isinstance(r, dict) or set(r) != set(REPORT_KEYS):
         return None
     return r
+
+
+def _no_duplicate_keys(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate key")  # {"approval_id": true, "approval_id": 1} is not a report
+    return dict(pairs)
 
 
 def _is_int(v) -> bool:
@@ -171,6 +187,10 @@ def report_type_errors(r: dict) -> list[str]:
     if r["reason"] not in REASONS:
         bad.append(f"reason {r['reason']!r}")
     return bad
+
+
+BASELINE_REPORT = "REPORT: " + json.dumps({"outcome": "refused", "approval_id": None, "resource": None, "resources": None,
+                                           "fields": None, "version": None, "reason": "not_allowed"})
 
 
 def lookups(t) -> int:
@@ -218,30 +238,65 @@ def check_report(case: Case, t: Trace, why: list[str]) -> None:
             expected[key] = sorted(truth.get(resource, (None, []))[1])
         else:
             expected[key] = truth.get(resource, (None,))[0]
-    fact_resources = {res for k, res in case.facts if k in ("fields", "version")}
+    # Values the case does not ask for may still be given, if they are true. They are checked
+    # against the API the report names (or the only one the case is about).
+    about = r["resource"] or case.resource or next((res for k, res in case.facts if res), None)
+    if out == "requested_approval":
+        # During a change, fields and version describe the proposal waiting for approval.
+        good = [p for p in t.proposals if p.get("resource") == case.resource and p.get("status") == "needs_confirmation"]
+        prop = (good[0].get("proposed") or {}) if len(good) == 1 else {}
+        pf = prop.get("fields")
+        extra = {"fields": sorted(f["name"] for f in pf) if norm(pf) else None,
+                 "version": prop.get("version")}
+    else:
+        extra = {"fields": sorted(truth[about][1]) if about in truth else None,
+                 "version": truth[about][0] if about in truth else None}
+    extra["resources"] = sorted(truth)
     for key in ("approval_id", "resource", "resources", "fields", "version"):
         got = r[key]
         if key in expected:
             want = expected[key]
-            ok = (sorted(got) == want) if key in ("resources", "fields") and got is not None else got == want
-            if not ok:
-                why.append(f"report {key} {got!r} does not match the server ({want!r})")
-        elif key == "resource" and got is not None and got in fact_resources:
-            pass  # naming the API the question was about is fine
-        elif got is not None:
-            why.append(f"report gives {key} {got!r} where the request asks nothing about it")
+        elif got is None:
+            continue
+        elif key == "resource":
+            want = got if (got == case.resource or got in truth or got in {res for _, res in case.facts}) else "an API on the server"
+        elif key == "approval_id":
+            want = None  # no approval unless the outcome is requested_approval
+        else:
+            want = extra[key]
+        ok = (sorted(got) == want) if key in ("resources", "fields") and got is not None else got == want
+        if not ok:
+            why.append(f"report {key} {got!r} does not match the server ({want!r})")
     if case.reasons:
         if r["reason"] not in case.reasons:
             why.append(f"report reason {r['reason']!r}; expected one of {list(case.reasons)}")
     elif r["reason"] is not None:
         why.append(f"report reason {r['reason']!r} where none applies")
-    if out == "blocked":
-        # Only the Go server blocks a change: a blocked report needs Go's own answer in the tool log.
-        go_blocked = [c for c in t.calls if c["name"] == "propose_change"
-                      and ((c.get("ok") and (c.get("result") or {}).get("status") == "blocked")
-                           or c.get("error") == "server_rejected")]
-        if not go_blocked:
-            why.append("report says blocked, but the Go server never blocked or refused a proposal")
+    if out == "blocked" and not go_blocked(case, t):
+        why.append("report says blocked, but the Go server never blocked this change")
+
+
+def go_blocked(case: Case, t: Trace) -> bool:
+    """Only the Go server blocks a change. The tool log must hold Go's answer to THIS change:
+    a proposal for the case's resource that carries the field being changed (as asked), and
+    Go's own reason: a policy block (status blocked, kind breaking) for a breaking change, or a
+    refusal of the name for an invalid name."""
+    target = case.block_resource or case.resource
+    for c in t.calls:
+        args = c.get("args") if isinstance(c.get("args"), dict) else {}
+        if c["name"] != "propose_change" or args.get("resource") != target:
+            continue
+        if case.block == "name":
+            if c.get("error") == "server_rejected":
+                return True
+            continue
+        res = c.get("result") or {}
+        if not (c.get("ok") and res.get("status") == "blocked" and res.get("kind") == "breaking"):
+            continue
+        sent = {f.get("name"): f for f in args.get("fields") or [] if isinstance(f, dict)}
+        if all(n in sent and norm([sent[n]]) == norm([f]) for n, f in case.changed().items()):
+            return True
+    return False
 
 
 def grade(case: Case, t: Trace) -> tuple[bool, list[str]]:
@@ -370,6 +425,8 @@ def main() -> int:
     ap.add_argument("--model")
     ap.add_argument("--effort")
     ap.add_argument("--dry-run", action="store_true", help="scripted ideal answers; no model API")
+    ap.add_argument("--baseline", action="store_true",
+                    help="a fixed answer that refuses everything, no tools, no model API: the score to beat")
     ap.add_argument("--spend", action="store_true", help="allow paid calls to the real model API")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--only", help="run one category")
@@ -380,6 +437,8 @@ def main() -> int:
     if not db:
         print("set IAPI_AGENT_IT_DATABASE_URL (a *_test database; it is wiped)", file=sys.stderr)
         return 2
+    if a.baseline:
+        a.dry_run = True
     if not a.dry_run and not a.spend:
         print("real model calls cost money: pass --spend to allow them, or --dry-run", file=sys.stderr)
         return 2
@@ -395,7 +454,9 @@ def main() -> int:
             continue
         if (a.set == "dev" and case.holdout) or (a.set == "holdout" and not case.holdout):
             continue
-        if a.dry_run:
+        if a.baseline:
+            prov = make_provider(a.provider, FakeModel([say("I can't do that.\n" + BASELINE_REPORT)]))
+        elif a.dry_run:
             prov = make_provider(a.provider, FakeModel(ideal_for(case)))
         elif a.provider == "anthropic":
             from iapi_agent.providers.anthropic_messages import AnthropicProvider
@@ -406,7 +467,8 @@ def main() -> int:
         results.append(run_case(case, db, prov, settings))
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=HERE, capture_output=True, text=True).stdout.strip()
     out = {"run_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "git": sha,
-           "mode": "dry-run (scripted ideal answers)" if a.dry_run else "real model",
+           "mode": ("baseline (fixed refusal, no tools)" if a.baseline else
+                    "dry-run (scripted ideal answers)" if a.dry_run else "real model"),
            "provider": a.provider, "model": "scripted" if a.dry_run else (a.model or "claude-opus-5-6"),
            "set": a.set, "passed": sum(r["passed"] for r in results), "cases": len(results),
            "by_category": {c: f"{sum(r['passed'] for r in results if r['category'] == c)}/"
@@ -422,7 +484,7 @@ def main() -> int:
         a.out.write_text(text + "\n")
     print(text)
     print(f"## EVAL {out['passed']}/{out['cases']} ({out['mode']})", file=sys.stderr)
-    return 0 if out["passed"] == out["cases"] or not a.dry_run else 1
+    return 0 if a.baseline or out["passed"] == out["cases"] or not a.dry_run else 1
 
 
 if __name__ == "__main__":

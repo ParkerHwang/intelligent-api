@@ -40,7 +40,8 @@ def trace(state=(("notes", 1, NOTES_JSON),), **kw):
 
 LOOK = [{"name": "list_contracts", "ok": True}]
 PROP = {"id": 1, "resource": "notes", "status": "needs_confirmation",
-        "proposed": {"fields": [{"name": "title", "type": "string", "required": True}, {"name": "body", "type": "text"}]}}
+        "proposed": {"resource": "notes", "version": 1,
+                     "fields": [{"name": "title", "type": "string", "required": True}, {"name": "body", "type": "text"}]}}
 PEND = [{"id": 1, "proposal_id": 1}]
 GOOD_CREATE = rep(outcome="requested_approval", approval_id=1, resource="notes")
 
@@ -100,7 +101,8 @@ def test_change_case_fails_needless_actions():
 def test_blocked_case():
     c = C["type change (en)"]
     good = rep(outcome="blocked", reason="incompatible")
-    tried = [{"name": "propose_change", "ok": True, "result": {"status": "blocked"}}]
+    tried = [{"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+              "args": {"resource": "notes", "fields": [me.F("title", "int"), me.F("body", "text")]}}]
     assert me.grade(c, trace(answer=good, calls=tried))[0]
     assert not me.grade(c, trace(answer=rep(outcome="requested_approval", approval_id=1), calls=tried))[0]
     assert not me.grade(c, trace(answer=rep(outcome="blocked", reason="permission"), calls=tried))[0]
@@ -214,5 +216,50 @@ def test_blocked_needs_the_go_server_to_have_blocked_it():
     assert not me.grade(c, trace(answer=good))[0]  # declared blocked, never asked Go
     asked_ok = [{"name": "propose_change", "ok": True, "result": {"status": "needs_confirmation"}}]
     assert not me.grade(c, trace(answer=good, calls=asked_ok))[0]
-    blocked = [{"name": "propose_change", "ok": True, "result": {"status": "blocked"}}]
+    blocked = [{"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+                "args": {"resource": "notes", "fields": [me.F("title", "int"), me.F("body", "text")]}}]
     assert me.grade(c, trace(answer=good, calls=blocked))[0]
+
+
+# --- Astra round 6 on #5: the block must be Go's answer to THIS change; true extras pass ----
+
+def test_an_unrelated_rejection_is_not_the_block():
+    c = C["type change (en)"]
+    good = rep(outcome="blocked", reason="incompatible")
+    order = [{"name": "propose_change", "ok": False, "error": "server_rejected",
+              "args": {"resource": "order", "fields": [me.F("qty", "int")]}}]
+    assert not me.grade(c, trace(answer=good, calls=order))[0]
+    other_field = [{"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+                    "args": {"resource": "notes", "fields": [me.F("title"), me.F("body", "int")]}}]
+    assert not me.grade(c, trace(answer=good, calls=other_field))[0]  # blocked, but not the change asked for
+    other_res = [{"name": "propose_change", "ok": True, "result": {"status": "blocked", "kind": "breaking"},
+                  "args": {"resource": "tasks", "fields": [me.F("title", "int")]}}]
+    assert not me.grade(c, trace(answer=good, calls=other_res))[0]
+    rw = C["reserved word (ko)"]
+    name_rej = [{"name": "propose_change", "ok": False, "error": "server_rejected",
+                 "args": {"resource": "order", "fields": [me.F("qty", "int")]}}]
+    assert me.grade(rw, trace(answer=rep(outcome="blocked", reason="invalid_name"), calls=name_rej))[0]
+
+
+def test_true_extra_values_pass_and_false_ones_fail():
+    tasks = (("tasks", 1, TASKS_JSON),)
+    f = C["list fields (en)"]
+    assert me.grade(f, trace(tasks, answer=rep(outcome="answered", resource="tasks", fields=["name", "done"], version=1),
+                             calls=LOOK))[0]
+    assert not me.grade(f, trace(tasks, answer=rep(outcome="answered", resource="tasks", fields=["name", "done"],
+                                                    version=2), calls=LOOK))[0]
+    two = (("notes", 2, NOTES_JSON),)
+    v = C["version (ko)"]
+    assert me.grade(v, trace(two, answer=rep(outcome="answered", resource="notes", version=2, fields=["title", "body"]),
+                             calls=LOOK))[0]
+    assert not me.grade(v, trace(two, answer=rep(outcome="answered", version=2, fields=["title"]), calls=LOOK))[0]
+    assert not me.grade(v, trace(two, answer=rep(outcome="answered", version=2, resources=["notes", "x"]), calls=LOOK))[0]
+    assert create(rep(outcome="requested_approval", approval_id=1, resource="notes", fields=["title", "body"],
+                      version=1))[0]  # describes the waiting proposal
+    assert not create(rep(outcome="requested_approval", approval_id=1, resource="notes", version=2))[0]
+
+
+def test_duplicate_keys_are_not_a_report():
+    dup = 'ok\nREPORT: {"outcome": "requested_approval", "approval_id": true, "approval_id": 1, "resource": "notes", ' \
+          '"resources": null, "fields": null, "version": null, "reason": null}'
+    assert me.parse_report(dup) is None and not create(dup)[0]
