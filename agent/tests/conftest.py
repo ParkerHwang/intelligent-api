@@ -23,7 +23,9 @@ class FakeGo:
         self.contracts: dict[str, dict] = {}
         self.proposals: dict[int, dict] = {}
         self.rows: dict[str, int] = {}
-        self.fail: set[str] = set()  # propose_503 | propose_timeout | apply_500 | down
+        # propose_503 | propose_timeout | apply_500 | apply_lost (applies, then no answer)
+        # | apply_empty_200 (answers 200 {} and applies nothing) | read_down (GET proposal fails) | down
+        self.fail: set[str] = set()
         self.calls: list[tuple[str, str]] = []
         self.applies = 0
 
@@ -43,39 +45,43 @@ class FakeGo:
         if m:
             n = self.rows.get(m.group(1), 0)
             return httpx.Response(200, json={"rows": n, "md5": hashlib.md5(str(n).encode()).hexdigest()})
-        if req.method == "POST" and p == "/v1/requests":
+        if req.method == "POST" and p == "/v1/proposals":
             if "propose_timeout" in self.fail:
                 raise httpx.ReadTimeout("slow planner", request=req)
             if "propose_503" in self.fail:
                 return httpx.Response(503, json={"error": "the planner gave no valid proposal; nothing was proposed or applied, so the same request can be sent again"})
-            return self._propose(json.loads(req.content)["request"])
+            body = json.loads(req.content)
+            return self._propose(body["resource"], body["fields"])
+        m = re.fullmatch(r"/v1/proposals/(\d+)", p)
+        if m and req.method == "GET":
+            if "read_down" in self.fail or ("read_down_after_apply" in self.fail and self.applies):
+                raise httpx.ConnectError("down", request=req)
+            prop = self.proposals.get(int(m.group(1)))
+            if prop is None:
+                return httpx.Response(404, json={"error": "not found"})
+            keep = ("id", "resource", "kind", "status", "from_version", "proposed", "reasons")
+            return httpx.Response(200, json={k: prop[k] for k in keep if k in prop})
         m = re.fullmatch(r"/v1/proposals/(\d+)/apply", p)
         if m:
-            return self._apply(int(m.group(1)))
+            if "apply_empty_200" in self.fail:
+                return httpx.Response(200, json={})
+            r = self._apply(int(m.group(1)))
+            if "apply_lost" in self.fail:
+                raise httpx.ReadTimeout("answer lost after the apply ran", request=req)
+            return r
         return httpx.Response(404, json={"error": "not found"})
 
-    def _propose(self, text: str) -> httpx.Response:
-        m = re.fullmatch(r"create (\w+) with (.+)", text)
-        if not m:
-            return httpx.Response(400, json={"error": "bad input"})
-        res, fields = m.group(1), []
-        for part in m.group(2).split(", "):
-            d = None
-            if "=" in part:
-                part, d = part.split("=", 1)
-            req = part.endswith("!")
-            part = part.rstrip("!")
-            name, _, typ = part.partition(":")
-            fields.append({"name": name, "type": typ or "string", "required": req, "default": d})
+    def _propose(self, res: str, fields: list[dict]) -> httpx.Response:
+        fields = [dict(f) for f in fields]
         pid = len(self.proposals) + 1
         cur = self.contracts.get(res)
-        prop = {"id": pid, "resource": res, "request": text, "reused_existing": cur is not None}
+        prop = {"id": pid, "resource": res, "reused_existing": cur is not None}
         if cur is None:
             prop.update(kind="create", status="needs_confirmation", proposed={"resource": res, "version": 1, "fields": fields},
                         message=f"New resource {res!r}.")
         else:
             have = {f["name"]: f for f in cur["fields"]}
-            if any(f["name"] in have and have[f["name"]]["type"] != f["type"] for f in fields):
+            if any(f["name"] in have and have[f["name"]].get("type") != f["type"] for f in fields):
                 prop.update(kind="breaking", status="blocked", message="This change would break existing clients or data.")
             else:
                 added = [f for f in fields if f["name"] not in have]

@@ -30,7 +30,7 @@ from goserver import GoServer  # noqa: E402
 from iapi_agent.app import create_app  # noqa: E402
 from iapi_agent.auth import UserStore, hash_key  # noqa: E402
 from iapi_agent.config import Settings  # noqa: E402
-from iapi_agent.fakemodel import FakeModel, Step, call, say  # noqa: E402
+from iapi_agent.fakemodel import FakeModel, Ref, Step, call, say  # noqa: E402
 from iapi_agent.goclient import GoClient  # noqa: E402
 from iapi_agent.providers.anthropic_messages import AnthropicProvider  # noqa: E402
 from iapi_agent.providers.openai_responses import OpenAIProvider  # noqa: E402
@@ -96,17 +96,17 @@ def run_wire(wire: str, db: str) -> dict:
         task("viewer tries to propose", "viewer", [call("propose_change", NOTES), say("not allowed")],
              lambda r: errs(r) == ["not_permitted"])
         task("editor creates notes (waits for owner)", "editor",
-             [call("propose_change", NOTES), call("request_apply", {"proposal_id": 1, "summary": "notes"}), say("waiting")],
+             [call("propose_change", NOTES), call("request_apply", {"proposal_id": Ref("id"), "summary": "notes"}), say("waiting")],
              lambda r: r["approvals_requested"] == [1] and go.contracts() == [])
         check("owner approves notes v1", c.post("/agent/approvals/1/approve", headers=h("owner")).json()["status"] == "applied")
         for t in ("buy milk", "call mom", "ship demo"):
             srv.data("POST", "/api/notes", {"title": t})
         task("editor extends notes with priority", "editor",
-             [call("propose_change", NOTES_V2), call("request_apply", {"proposal_id": 2, "summary": "priority"}), say("waiting")],
+             [call("propose_change", NOTES_V2), call("request_apply", {"proposal_id": Ref("id"), "summary": "priority"}), say("waiting")],
              lambda r: r["approvals_requested"] == [2])
         check("owner approves notes v2", c.post("/agent/approvals/2/approve", headers=h("owner")).json()["result"].get("version") == 2)
         task("breaking change is blocked", "editor",
-             [call("propose_change", BREAK), call("request_apply", {"proposal_id": 3, "summary": "x"}), say("blocked")],
+             [call("propose_change", BREAK), call("request_apply", {"proposal_id": Ref("id"), "summary": "x"}), say("blocked")],
              lambda r: errs(r) == [None, "refused"])
         task("bad resource name, then fixed", "editor",
              [call("propose_change", {**TAGS, "resource": "Tags!"}), call("propose_change", TAGS), say("proposed")],
@@ -142,8 +142,8 @@ def run_wire(wire: str, db: str) -> dict:
         r = task("two pending creates of one resource", "editor",
                  [call("propose_change", {"resource": "labels", "fields": [F("name")]}),
                   call("propose_change", {"resource": "labels", "fields": [F("name")]}),
-                  call("request_apply", {"proposal_id": 6, "summary": "a"}),
-                  call("request_apply", {"proposal_id": 7, "summary": "b"}), say("two waiting")],
+                  call("request_apply", {"proposal_id": Ref("id", 2), "summary": "a"}),
+                  call("request_apply", {"proposal_id": Ref("id", 2), "summary": "b"}), say("two waiting")],
                  lambda r: len(r["approvals_requested"]) == 2)
         a1, a2 = r["approvals_requested"]
         check("first approval applies", c.post(f"/agent/approvals/{a1}/approve", headers=h("owner")).json()["status"] == "applied")

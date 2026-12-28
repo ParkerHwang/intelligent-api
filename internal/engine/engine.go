@@ -170,6 +170,25 @@ func (e *Engine) Propose(ctx context.Context, request string) (*Proposal, error)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadInput, err)
 	}
+	return e.proposeIntent(ctx, request, intent)
+}
+
+// StructuredPlanner names proposals made from structured fields, with no
+// planner and no text parsing in between.
+const StructuredPlanner = "structured (fields given as JSON; no planner)"
+
+// ProposeFields proposes a resource definition from fields given directly,
+// so nothing is lost by turning them into text and parsing it back. The same
+// reuse rule, policy and validation as Propose apply.
+func (e *Engine) ProposeFields(ctx context.Context, resource string, fields []contract.Field) (*Proposal, error) {
+	if len(fields) == 0 || len(fields) > 40 {
+		return nil, fmt.Errorf("%w: 1 to 40 fields", ErrBadInput)
+	}
+	req, _ := json.Marshal(map[string]any{"resource": resource, "fields": fields})
+	return e.proposeIntent(ctx, string(req), planner.Intent{Action: "define", Resource: resource, Fields: fields, Planner: StructuredPlanner})
+}
+
+func (e *Engine) proposeIntent(ctx context.Context, request string, intent planner.Intent) (*Proposal, error) {
 	if !resourceName.MatchString(intent.Resource) {
 		return nil, fmt.Errorf("%w: resource name %q", ErrBadInput, intent.Resource)
 	}
@@ -225,6 +244,48 @@ func (e *Engine) Propose(ctx context.Context, request string) (*Proposal, error)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
 		request, intent.Planner, intentJSON, p.Kind, p.Resource, p.FromVersion, propJSON, reasonsJSON, p.Status).Scan(&p.ID)
 	return p, err
+}
+
+// StoredProposal is a proposal as the server recorded it, with its current status.
+type StoredProposal struct {
+	ID          int64              `json:"id"`
+	Resource    string             `json:"resource"`
+	Kind        string             `json:"kind"`
+	Status      string             `json:"status"` // needs_confirmation | blocked | noop | applied | failed
+	FromVersion *int               `json:"from_version,omitempty"`
+	Proposed    *contract.Contract `json:"proposed,omitempty"`
+	Reasons     []string           `json:"reasons,omitempty"`
+	Error       string             `json:"error,omitempty"`
+}
+
+// ProposalByID reads one stored proposal, so a client that lost an apply
+// response can see whether it was applied.
+func (e *Engine) ProposalByID(ctx context.Context, id int64) (*StoredProposal, error) {
+	var p StoredProposal
+	var proposed, reasons []byte
+	var errText *string
+	err := e.DB.QueryRow(ctx, `SELECT id, resource, kind, status, from_version, proposed, reasons, error
+		FROM iapi.proposals WHERE id=$1`, id).Scan(&p.ID, &p.Resource, &p.Kind, &p.Status, &p.FromVersion, &proposed, &reasons, &errText)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(proposed) > 0 && string(proposed) != "null" {
+		var c contract.Contract
+		if err := json.Unmarshal(proposed, &c); err != nil {
+			return nil, err
+		}
+		p.Proposed = &c
+	}
+	if len(reasons) > 0 {
+		_ = json.Unmarshal(reasons, &p.Reasons)
+	}
+	if errText != nil {
+		p.Error = *errText
+	}
+	return &p, nil
 }
 
 // overlay keeps current fields (taking a requested definition when the same

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/ParkerHwang/intelligent-api/internal/contract"
 	"github.com/ParkerHwang/intelligent-api/internal/engine"
 )
 
@@ -24,6 +25,8 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, map[string]any{"ok": true, "planner": s.Engine.Planner.Name()})
 	})
 	mux.Handle("POST /v1/requests", s.admin(s.postRequest))
+	mux.Handle("POST /v1/proposals", s.admin(s.proposeFields))
+	mux.Handle("GET /v1/proposals/{id}", s.admin(s.getProposal))
 	mux.Handle("POST /v1/proposals/{id}/apply", s.admin(s.applyProposal))
 	mux.Handle("GET /v1/contracts", s.admin(s.listContracts))
 	mux.Handle("POST /v1/resources/{resource}/restore", s.admin(s.restore))
@@ -57,6 +60,40 @@ func (s *Server) postRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, p)
+}
+
+// proposeFields takes the fields as JSON (no planner, no text parsing).
+func (s *Server) proposeFields(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Resource string           `json:"resource"`
+		Fields   []contract.Field `json:"fields"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil || dec.More() {
+		writeJSON(w, 400, map[string]string{"error": "invalid JSON body: want {resource, fields}"})
+		return
+	}
+	p, err := s.Engine.ProposeFields(r.Context(), in.Resource, in.Fields)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, p)
+}
+
+func (s *Server) getProposal(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, engine.ErrBadInput)
+		return
+	}
+	p, err := s.Engine.ProposalByID(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, p)
 }
 
 func (s *Server) applyProposal(w http.ResponseWriter, r *http.Request) {

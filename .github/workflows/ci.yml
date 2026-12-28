@@ -79,6 +79,7 @@ jobs:
       - name: Agent layer install (Python)
         run: python -m pip install -e 'agent[test]'
       - name: Agent layer tests (model APIs mocked; real Go server + PostgreSQL for integration)
+        shell: bash  # -eo pipefail, so a failing pytest fails the step (plain run is bash -e only)
         env:
           IAPI_REQUIRE_DB: "1"
           IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test

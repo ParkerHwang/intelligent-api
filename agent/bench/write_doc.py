@@ -83,9 +83,16 @@ to fail.
 - `failures_checked_for_data_change` counts the failed tasks plus the failed
   (stale) approval. For each, the layer compared every live contract's
   version, row count and row md5 before and after.
+- `tasks_succeeded` means the conversation ended normally, not that a goal
+  was reached; the scenario checks above are what grade outcomes here.
+- The data check compares the whole server's state, so an unrelated write
+  at the same time would count as a change (nothing else writes in the bench).
 - Task times include the real Go server and PostgreSQL but **no model
   time** (the model is scripted). p95 is the SDK's own retry back-off in the
-  timeout and rate-limit scenarios.
+  timeout and rate-limit scenarios, not a performance figure.
+- The scripted model is strict: after tool calls it answers 400 unless the
+  next request carries a result for every call id, and the proposal ids it
+  uses come from the results the agent sent back (`Ref`), not from the script.
 
 ### Scenarios
 
