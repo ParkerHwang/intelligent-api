@@ -6,7 +6,13 @@ scheduler: each actor stops before every call to the Go server and before every 
 the approval record, and the scheduler picks who goes next. A depth-first search runs every
 possible order (stateless model checking, as in CHESS or Loom), with Go's apply split into
 "started" and "committed", because Go changes a proposal's status only when its apply
-commits.
+commits. A "tamper" actor changes the stored content at any step (no public API does
+this today; it stands for anything that could).
+
+Two-actor combinations are exhaustive. The three-actor one (approve + reconcile +
+tamper) is bounded to schedules with at most 2 preemptions (switching away from an
+actor that could have gone on), as in CHESS: most concurrency bugs need few, but it is
+not every order.
 
 The invariant, checked after every order:
   1. Go applied the proposal at most once.
@@ -80,7 +86,9 @@ class Sched:
                 enabled = sorted(n for n, (_, blocked) in self.waiting.items() if not (blocked and blocked()))
                 assert enabled, f"deadlock: {self.waiting}"
                 i = len(self.trace)
-                pick = self.plan[i] if i < len(self.plan) else enabled[0]
+                prev = self.trace[-1][0] if self.trace else None
+                # Default: let the running actor go on (no preemption); the search tries the rest.
+                pick = self.plan[i] if i < len(self.plan) else (prev if prev in enabled else enabled[0])
                 assert pick in enabled, (pick, enabled)
                 self.trace.append((pick, enabled, self.waiting[pick][0]))
                 self.turn = pick
@@ -102,13 +110,13 @@ class SteppedGo(FakeGo):
         self.lose_first_answer = False
         self._answers = 0
 
-    def _apply(self, pid):
+    def _apply(self, pid, want=None):
         s = self.sched_ref[0]
         s.point("go apply waits for the row lock", blocked=lambda: self.inflight)
         self.inflight = True
         try:
             s.point("go apply runs, not committed")
-            return self._apply_locked(pid)
+            return self._apply_locked(pid, want)
         finally:
             self.inflight = False
 
@@ -129,9 +137,9 @@ class LossyClient(GoClient):
         self._step("read state")
         return super().state()
 
-    def apply(self, pid):
+    def apply(self, pid, content_sha256=None):
         self._step("send apply")
-        res = super().apply(pid)
+        res = super().apply(pid, content_sha256)
         if self.go.lose_first_answer and self.go._answers == 0:
             self.go._answers += 1
             from iapi_agent.goclient import GoUnavailable
@@ -153,7 +161,15 @@ class SteppedLedger(Ledger):
         return super().decide(*a, **kw)
 
 
+def tamper(ledger, go, metrics, aid):
+    """Someone changes the stored content (no public API does this today; Astra round 6)."""
+    g = go.go  # the actor's one step point ("start") is where the change happens
+    prop = g.proposals[1]
+    prop["proposed"] = {**prop["proposed"], "fields": prop["proposed"]["fields"] + [{"name": "sneaky", "type": "text"}]}
+
+
 ACTORS = {
+    "tamper": tamper,
     "approve": lambda l, g, m, aid: apply_approved(l, g, m, aid, "owner"),
     "approve2": lambda l, g, m, aid: apply_approved(l, g, m, aid, "owner"),
     "reconcile": lambda l, g, m, aid: reconcile(l, g, m, aid, "owner"),
@@ -170,7 +186,7 @@ def one_run(plan, actors, *, tamper=False, lose=False, start_unknown=False):
     ref[0].point = lambda *a, **k: None
     p = client.propose_fields("notes", FIELDS)
     ledger.track(Tracked(p["id"], "notes", p["status"], "editor",
-                         {k: p[k] for k in ("kind", "from_version", "added", "proposed") if k in p}))
+                         {k: p[k] for k in ("kind", "from_version", "added", "proposed", "content_sha256") if k in p}))
     a, _, refusal = ledger.request(p["id"], "editor", "notes", "t1")
     assert refusal is None
     if start_unknown:
@@ -196,6 +212,8 @@ def check(go, final, m, *, tamper):
     gst = go.proposals[1]["status"]
     st = final.status
     assert go.applies <= 1
+    applied = go.contracts.get("notes")
+    assert not applied or "sneaky" not in [f["name"] for f in applied["fields"]], "applied content nobody approved"
     if tamper:
         assert go.applies == 0 and gst != "applied"
     if gst == "applied":
@@ -209,8 +227,18 @@ def check(go, final, m, *, tamper):
     assert m["approvals_applied"] == (1 if st == "applied" else 0), (st, m)
 
 
-def all_orders(actors, **kw):
-    """Depth-first over every schedule. Yields (picked steps, final state)."""
+def preemptions(trace_prefix) -> int:
+    """Switches away from an actor that could have gone on (as in CHESS's preemption bound)."""
+    n = 0
+    for (prev, _, _), (pick, enabled, _) in zip(trace_prefix, trace_prefix[1:]):
+        if pick != prev and prev in enabled:
+            n += 1
+    return n
+
+
+def all_orders(actors, max_preemptions=None, **kw):
+    """Depth-first over every schedule (or, with max_preemptions, every schedule with at most
+    that many preemptions). Yields the final record state of each."""
     stack, seen = [[]], 0
     while stack:
         plan = stack.pop()
@@ -225,7 +253,12 @@ def all_orders(actors, **kw):
         for i in range(len(plan), len(sched.trace)):
             pick, enabled, _ = sched.trace[i]
             for alt in enabled:
-                if alt > pick:
+                if alt != pick:
+                    if max_preemptions is not None:
+                        prev = sched.trace[i - 1][0] if i else None
+                        extra = 1 if (prev is not None and alt != prev and prev in enabled) else 0
+                        if preemptions(sched.trace[:i]) + extra > max_preemptions:
+                            continue
                     stack.append([p for p, _, _ in sched.trace[:i]] + [alt])
         yield final.status
     assert seen > 1
@@ -239,6 +272,10 @@ CASES = [
     (("approve", "reject"), {}),
     (("reconcile", "reconcile"), {"start_unknown": True}),
     (("reconcile", "reconcile"), {"start_unknown": True, "lose": True}),
+    (("approve", "tamper"), {}),
+    # Three actors: bounded to 2 preemptions (NOT every order), to keep the file near a minute.
+    (("approve", "reconcile", "tamper"), {"max_preemptions": 2}),
+    (("reconcile", "tamper"), {"start_unknown": True}),
 ]
 
 
@@ -248,11 +285,15 @@ def test_every_order_keeps_record_and_go_in_agreement(actors, kw):
         actors = ("reconcile", "reconcile2")
         ACTORS["reconcile2"] = ACTORS["reconcile"]
     finals = list(all_orders(actors, **kw))
+    print(f"{'+'.join(actors)}{kw}: {len(finals)} orders")
+    assert len(finals) > 5  # every combination's search size is checked, not only the first
     # Something real happens in some order, so the search is not vacuous.
     if not kw.get("tamper") and "reject" not in actors:
         assert "applied" in finals
     if kw.get("tamper"):
         assert set(finals) <= {"failed", "applying", "unknown"}
+    if "tamper" in actors:  # some orders apply before the change, some refuse after it
+        assert "applied" in finals and "failed" in finals, set(finals)
 
 
 def test_the_searcher_finds_a_planted_bug(monkeypatch):
@@ -271,11 +312,3 @@ def test_the_searcher_finds_a_planted_bug(monkeypatch):
     monkeypatch.setattr(ap, "_settle", buggy)
     with pytest.raises(AssertionError, match="invariant broken"):
         list(all_orders(("approve", "reconcile")))
-
-
-def test_order_count_is_reported():
-    """Keeps the size of the search visible in the test log."""
-    n = {f"{'+'.join(a)}": sum(1 for _ in all_orders(a if a != ("reconcile", "reconcile") else ("reconcile", "reconcile2"),
-                                                       **kw))
-         for a, kw in CASES[:1]}
-    assert all(v > 10 for v in n.values()), n

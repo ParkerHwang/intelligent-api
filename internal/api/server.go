@@ -9,11 +9,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 
 	"github.com/ParkerHwang/intelligent-api/internal/contract"
 	"github.com/ParkerHwang/intelligent-api/internal/engine"
 )
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type Server struct {
 	Engine     *engine.Engine
@@ -107,7 +110,28 @@ func (s *Server) applyProposal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, engine.ErrBadInput)
 		return
 	}
-	c, err := s.Engine.Apply(r.Context(), id)
+	// Optional body {"content_sha256": "..."}: apply only the content that was approved.
+	// An empty body keeps the v0.1 behaviour (no check).
+	var in struct {
+		ContentSHA256 string `json:"content_sha256"`
+	}
+	if r.ContentLength != 0 {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, 400, map[string]string{"error": "invalid JSON body: " + err.Error()})
+			return
+		}
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			writeJSON(w, 400, map[string]string{"error": "invalid JSON body: more than one value"})
+			return
+		}
+		if in.ContentSHA256 != "" && !sha256Hex.MatchString(in.ContentSHA256) {
+			writeJSON(w, 400, map[string]string{"error": "content_sha256 must be 64 lower-case hex digits"})
+			return
+		}
+	}
+	c, err := s.Engine.ApplyChecked(r.Context(), id, in.ContentSHA256)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -201,7 +225,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = 400
 	case errors.Is(err, engine.ErrPlannerUnavailable):
 		code = 503
-	case errors.Is(err, engine.ErrNotPending), errors.Is(err, engine.ErrStale), errors.Is(err, engine.ErrNeedsDataLoss):
+	case errors.Is(err, engine.ErrNotPending), errors.Is(err, engine.ErrStale), errors.Is(err, engine.ErrNeedsDataLoss),
+		errors.Is(err, engine.ErrContentChanged):
 		code = 409
 	}
 	msg := err.Error()
