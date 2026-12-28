@@ -13,7 +13,7 @@ from test_tools import NOTES
 
 from iapi_agent.app import create_app
 from iapi_agent.config import Settings
-from iapi_agent.fakemodel import FakeModel, Step, call, make_provider, say
+from iapi_agent.fakemodel import FakeModel, Ref, Step, call, make_provider, say
 from iapi_agent.goclient import GoClient
 
 DB = os.environ.get("IAPI_AGENT_IT_DATABASE_URL")
@@ -40,7 +40,7 @@ def test_real_server_flow(go_server, users, wire):
     task = lambda who, msg: c.post("/agent/tasks", json={"message": msg}, headers=auth(who)).json()
 
     # 1. create: proposed, waits, applied only on owner approval
-    fm.script += [call("propose_change", NOTES), call("request_apply", {"proposal_id": 1, "summary": "notes"}), say("waiting")]
+    fm.script += [call("propose_change", NOTES), call("request_apply", {"proposal_id": Ref("id"), "summary": "notes"}), say("waiting")]
     r = task("editor", "make notes")
     assert r["status"] == "succeeded" and r["approvals_requested"] == [1]
     assert go.contracts() == []
@@ -51,14 +51,14 @@ def test_real_server_flow(go_server, users, wire):
 
     # 2. extend the same resource (the Go server reuses it), then approve
     ext = {"resource": "notes", "fields": NOTES["fields"] + [{"name": "done", "type": "bool", "required": False, "default": "false"}]}
-    fm.script += [call("propose_change", ext), call("request_apply", {"proposal_id": 2, "summary": "add done"}), say("waiting")]
+    fm.script += [call("propose_change", ext), call("request_apply", {"proposal_id": Ref("id"), "summary": "add done"}), say("waiting")]
     r = task("editor", "add done flag to notes")
     assert r["tool_calls"][0]["ok"] and r["approvals_requested"] == [2]
     assert c.post("/agent/approvals/2/approve", headers=auth("owner")).json()["result"]["version"] == 2
 
     # 3. breaking change: blocked by Go policy, and cannot be requested
     brk = {"resource": "notes", "fields": [{"name": "title", "type": "int", "required": False, "default": None}]}
-    fm.script += [call("propose_change", brk), call("request_apply", {"proposal_id": 3, "summary": "x"}), say("blocked")]
+    fm.script += [call("propose_change", brk), call("request_apply", {"proposal_id": Ref("id"), "summary": "x"}), say("blocked")]
     r = task("editor", "make title a number")
     assert [t["error"] for t in r["tool_calls"]] == [None, "refused"]
 
@@ -72,10 +72,10 @@ def test_real_server_flow(go_server, users, wire):
     # 5. stale approval: two pending creates of one resource; the second fails at the Go server
     tags = {"resource": "tags", "fields": [{"name": "label", "type": "string", "required": True, "default": None}]}
     fm.script += [call("propose_change", tags), call("propose_change", tags),
-                  call("request_apply", {"proposal_id": 5, "summary": "a"}),
-                  call("request_apply", {"proposal_id": 6, "summary": "b"}), say("two")]
+                  call("request_apply", {"proposal_id": Ref("id", 2), "summary": "a"}),
+                  call("request_apply", {"proposal_id": Ref("id", 2), "summary": "b"}), say("two")]
     r = task("editor", "tags twice")
-    assert r["approvals_requested"] == [3, 4]
+    assert r["approvals_requested"] == [3, 4], r
     assert c.post("/agent/approvals/3/approve", headers=auth("owner")).json()["status"] == "applied"
     failed = c.post("/agent/approvals/4/approve", headers=auth("owner")).json()
     assert failed["status"] == "failed"
@@ -93,12 +93,11 @@ def test_mcp_over_stdio_against_real_server(go_server, tmp_path):
     import anyio
     from mcp import Client, StdioServerParameters
 
-    from iapi_agent.approvals import Ledger, apply_approved
     from iapi_agent.auth import Role, add_user
-    from iapi_agent.metrics import Metrics
 
     users, db = tmp_path / "users.json", tmp_path / "agent.db"
     key = add_user(users, "codex", Role.editor)
+    owner_key = add_user(users, "parker", Role.owner)
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "IAPI_URL": go_server.url,
            "IAPI_ADMIN_TOKEN": go_server.token, "IAPI_AGENT_KEY": key, "IAPI_AGENT_USERS_FILE": str(users),
            "IAPI_AGENT_DB": str(db)}
@@ -115,5 +114,14 @@ def test_mcp_over_stdio_against_real_server(go_server, tmp_path):
     assert p["status"] == "needs_confirmation" and a["status"] == "pending_owner_approval"
     go = GoClient(go_server.url, go_server.token)
     assert go.contracts() == []  # nothing applied over MCP
-    assert apply_approved(Ledger(db), go, Metrics(), a["approval_id"], "owner").status == "applied"
-    assert [c["resource"] for c in go.contracts()] == ["notes"]
+
+    # The owner approves over the HTTP server (real key check), from the same record.
+    from iapi_agent.auth import UserStore
+    settings = Settings(go_url=go_server.url, admin_token=go_server.token, ledger_path=str(db))
+    c = TestClient(create_app(settings, provider=make_provider("anthropic", FakeModel([])), go=go,
+                              users=UserStore.load(users)))
+    shown = c.get("/agent/approvals", headers={"Authorization": f"Bearer {owner_key}"}).json()
+    assert shown[0]["requested_by"] == "codex" and shown[0]["change"]["kind"] == "create"
+    assert c.post(f"/agent/approvals/{a['approval_id']}/approve", headers={"Authorization": f"Bearer {key}"}).status_code == 403
+    r = c.post(f"/agent/approvals/{a['approval_id']}/approve", headers={"Authorization": f"Bearer {owner_key}"}).json()
+    assert r["status"] == "applied" and [x["resource"] for x in go.contracts()] == ["notes"]

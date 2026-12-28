@@ -16,6 +16,10 @@ class GoError(Exception):
         self.message = message
 
 
+class GoBadResponse(Exception):
+    """The Go server answered 2xx with a body that is not what the call promises."""
+
+
 class GoUnavailable(Exception):
     """The Go server could not be reached or did not answer in time."""
 
@@ -39,6 +43,8 @@ class GoClient:
         self._http.close()
 
     def _call(self, method: str, path: str, *, json_body: Any = None, timeout: float | None = None) -> Any:
+        if timeout is not None and timeout <= 0:
+            raise GoUnavailable("timeout")
         try:
             kw: dict[str, Any] = {}
             if json_body is not None:
@@ -59,17 +65,43 @@ class GoClient:
             raise GoError(r.status_code, str(msg)[:300] or f"HTTP {r.status_code}")
         return body
 
-    def contracts(self) -> list[dict]:
-        return self._call("GET", "/v1/contracts") or []
+    def contracts(self, timeout: float | None = None) -> list[dict]:
+        body = self._call("GET", "/v1/contracts", timeout=timeout)
+        if body is None:  # the Go server sends null for none
+            return []
+        if not isinstance(body, list):
+            raise GoBadResponse("contracts: not a list")
+        return body
 
     def fingerprint(self, resource: str, version: int) -> dict:
         return self._call("GET", f"/v1/resources/{resource}/fingerprint?version={version}")
 
     def propose(self, request: str) -> dict:
+        """Text request through the Go server's planner."""
         return self._call("POST", "/v1/requests", json_body={"request": request}, timeout=self._propose_timeout)
 
+    def propose_fields(self, resource: str, fields: list[dict], timeout: float | None = None) -> dict:
+        """Structured request: the fields go to Go as JSON, never through text parsing."""
+        t = self._propose_timeout if timeout is None else min(timeout, self._propose_timeout)
+        body = self._call("POST", "/v1/proposals", json_body={"resource": resource, "fields": fields}, timeout=t)
+        if not isinstance(body, dict) or not isinstance(body.get("id"), int) or "status" not in body:
+            raise GoBadResponse("propose: no proposal id or status")
+        return body
+
+    def proposal(self, proposal_id: int) -> dict:
+        """The proposal as the Go server stored it now (status, proposed contract)."""
+        body = self._call("GET", f"/v1/proposals/{proposal_id}")
+        if not isinstance(body, dict) or body.get("id") != proposal_id or "status" not in body:
+            raise GoBadResponse("proposal: unexpected body")
+        return body
+
     def apply(self, proposal_id: int) -> dict:
-        return self._call("POST", f"/v1/proposals/{proposal_id}/apply", json_body={})
+        body = self._call("POST", f"/v1/proposals/{proposal_id}/apply", json_body={})
+        # An empty or odd 200 is not proof of an apply.
+        if not (isinstance(body, dict) and body.get("applied") is True
+                and isinstance(body.get("contract"), dict) and isinstance(body["contract"].get("version"), int)):
+            raise GoBadResponse("apply: the answer does not confirm an apply")
+        return body
 
     def state(self) -> dict[str, tuple[int, str, int]]:
         """Contract version plus row fingerprint for every live resource.
