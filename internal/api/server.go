@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -70,7 +71,11 @@ func (s *Server) proposeFields(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || dec.More() {
+	if err := dec.Decode(&in); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "invalid JSON body: want {resource, fields}"})
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF { // exactly one JSON value, nothing after it
 		writeJSON(w, 400, map[string]string{"error": "invalid JSON body: want {resource, fields}"})
 		return
 	}

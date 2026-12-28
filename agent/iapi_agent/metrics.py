@@ -58,6 +58,7 @@ class Metrics:
             "approvals_cancelled": c.get("approvals_cancelled", 0),
             "approvals_unknown": c.get("approvals_unknown", 0),
             "approvals_reconciled": c.get("approvals_reconciled", 0),
+            "approvals_reapplied": c.get("approvals_reapplied", 0),
             "repeated_failing_calls": c.get("repeated_failing_calls", 0),
             "failures_checked_for_data_change": c.get("failures_checked", 0),
             "failures_that_changed_data": c.get("data_changed_on_failure", 0),
