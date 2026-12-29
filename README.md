@@ -189,10 +189,18 @@ again: the app uses its own copy of the plugin. To take it out:
 `iapi-agent disconnect-plugin` (its key stops working at once; your APIs and
 data stay), then `codex plugin remove intelligent-api@intelligent-api`.
 
-Checked so far: the official Codex CLI, signed out, installs the plugin,
-starts it and lists its four tools (in CI). **Not checked yet:** a real chat
-in the ChatGPT desktop app, and installing from the app's own plugin list. It
-does not work in ChatGPT on the web or a phone, which cannot reach a program
+Checked in the ChatGPT desktop app on a Mac mini (Codex mode, GPT-6.3 Astra
+High, full access on, one run each): with the plugin picked, it made a notes
+API, extended it with a due date, saved and read notes through the local API,
+and refused to approve a change itself; the owner approved both changes in
+Terminal. Without picking the plugin, *"Which APIs do I have?"* (asked in
+Korean) worked in Codex mode, but *"메모 API 만들어줘"* in **ChatGPT mode built a
+separate server instead, twice**. So pick the plugin with `@`. That run was
+before the skill got its present name and the key prompt its present text;
+those are not checked in the app yet. In CI, the official Codex CLI, signed
+out, installs the plugin and lists its four tools.
+
+It does not work in ChatGPT on the web or a phone, which cannot reach a program
 on your computer. How it finds the program and the key:
 [agent/README.md](agent/README.md#the-chatgpt-and-codex-plugin).
 
