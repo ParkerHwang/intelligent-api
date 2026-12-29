@@ -55,8 +55,10 @@ own key, which cannot approve anything.
 
 ## 3. Back in this app
 
-They start a new chat (if the tools are still missing, restart the app) and
-ask for an API.
+They switch the app to **Codex mode**, start a new chat (if the tools are still
+missing, restart the app) and ask for an API. Tell them not to ask in ChatGPT
+mode: when tested there, the model did not use this plugin and started to build
+its own server.
 
 ## Start it again after a restart
 

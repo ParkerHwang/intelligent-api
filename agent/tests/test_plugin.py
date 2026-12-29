@@ -99,6 +99,12 @@ def test_the_setup_skill_and_the_readme_give_the_same_commands():
         assert line in skill and line in readme, line
 
 
+def test_people_are_told_to_use_codex_mode_before_they_ask():
+    ui = json.loads((PLUGIN / "plugin.json").read_text())["extensions"]["com.openai"]["interface"]
+    setup, readme = (PLUGIN / "skills/setup/SKILL.md").read_text(), (REPO / "README.md").read_text()
+    assert "Codex mode" in ui["shortDescription"] and "Codex mode" in setup and "Switch the app to Codex mode" in readme
+
+
 def test_the_launcher_says_what_to_do_when_this_computer_is_not_connected(home):
     out = subprocess.run([PLUGIN / "bin/iapi-mcp"], env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
                          capture_output=True, text=True)

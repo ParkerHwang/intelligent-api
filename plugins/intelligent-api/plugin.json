@@ -12,8 +12,8 @@
       "onboardingSkill": "./skills/setup/SKILL.md",
       "interface": {
         "displayName": "intelligent-api",
-        "shortDescription": "Ask for a backend API on your own computer",
-        "longDescription": "Connects this app to the intelligent-api server you run on the same computer. Ask for an API in plain words; the plugin proposes it and puts it in your approval list. Nothing changes until you approve it in Terminal. Local only: the server, the database and the app are on one computer.",
+        "shortDescription": "Ask for a backend API on your own computer, in Codex mode",
+        "longDescription": "For Codex mode of the desktop app; in ChatGPT mode it was not used when tested. Connects this app to the intelligent-api server you run on the same computer. Ask for an API in plain words; the plugin proposes it and puts it in your approval list. Nothing changes until you approve it in Terminal. Local only: the server, the database and the app are on one computer.",
         "developerName": "intelligent-api",
         "category": "Developer Tools",
         "capabilities": ["Read", "Write"],

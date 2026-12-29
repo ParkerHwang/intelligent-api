@@ -120,7 +120,7 @@ proposal is an extension of `notes` (v2), with its own approval id, for you
 to look at and approve the same way. More on the agent layer, its roles and endpoints:
 [agent/README.md](agent/README.md). How it is tested: [docs/testing.md](docs/testing.md).
 
-### Use it from the ChatGPT desktop app (plugin)
+### Use it in the ChatGPT desktop app, in Codex mode (plugin)
 
 The plugin in `plugins/intelligent-api` replaces step 3: no config file to
 edit and no key to paste. The app, the server and the database are on **one
@@ -153,11 +153,12 @@ computer**.
    afterwards. Without the `codex` command, open the `intelligent-api` folder
    as a project in the app, restart it, and install **intelligent-api** from
    its plugin list.
-3. In a new chat, type `@` and pick **intelligent-api**, then *"Make a notes
-   API"* or *"메모 API 만들어줘"*. Picking it is the sure way: without it, the
-   model decides by itself whether to use the plugin, and may write its own
-   server instead. The app may
-   ask you to allow a tool call: that lets it propose a change, not apply it.
+3. **Switch the app to Codex mode**, start a new chat and ask: *"Make a notes
+   API"* or *"메모 API 만들어줘"*. Do not ask in ChatGPT mode: there the model
+   built its own server instead (see "Where it works" below). If a chat in Codex
+   mode does not use the plugin, start one from the plugin's page in the app,
+   which picks it for you. The app may ask you to allow a tool call: that lets it
+   propose a change, not apply it.
 4. Look at the change and approve it, in Terminal:
 
    ```sh
@@ -189,19 +190,24 @@ again: the app uses its own copy of the plugin. To take it out:
 `iapi-agent disconnect-plugin` (its key stops working at once; your APIs and
 data stay), then `codex plugin remove intelligent-api@intelligent-api`.
 
-Checked in the ChatGPT desktop app on a Mac mini (Codex mode, GPT-6.3 Astra
-High, full access on, one run each): with the plugin picked, it made a notes
-API, extended it with a due date, saved and read notes through the local API,
-and refused to approve a change itself; the owner approved both changes in
-Terminal. Without picking the plugin, *"Which APIs do I have?"* (asked in
-Korean) worked in Codex mode, but *"메모 API 만들어줘"* in **ChatGPT mode built a
-separate server instead, twice**. So pick the plugin with `@`. That run was
-before the skill got its present name and the key prompt its present text;
-those are not checked in the app yet. In CI, the official Codex CLI, signed
-out, installs the plugin and lists its four tools.
+**Where it works.** This first version is for **Codex mode** of the ChatGPT
+desktop app. Checked on a Mac mini (GPT-6.3 Astra High, full access on, one run
+each): with the plugin picked, it made a notes API, extended it with a due
+date, saved and read notes through the local API, said so when the server was
+off, and refused to approve a change itself; the owner approved both changes in
+Terminal. Without picking the plugin, it listed the APIs, and a second request
+for a notes API reused the existing one.
 
-It does not work in ChatGPT on the web or a phone, which cannot reach a program
-on your computer. How it finds the program and the key:
+**In ChatGPT mode it did not work.** The same request in three chats, plugin not
+picked, never used the plugin: the model started to build a separate server
+instead. The model there said it saw neither the plugin's skills nor its tools.
+OpenAI's docs name the Codex CLI and Codex in the desktop app as clients for
+plugins from a repository like this one, and do not say whether ChatGPT mode
+loads them. ChatGPT on the web or a phone cannot reach a program on your
+computer at all.
+
+In CI, the official Codex CLI, signed out, installs the plugin and lists its
+four tools. How it finds the program and the key:
 [agent/README.md](agent/README.md#the-chatgpt-and-codex-plugin).
 
 ### Without an agent

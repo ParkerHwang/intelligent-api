@@ -199,7 +199,7 @@ ask for an API, and setup). Codex 0.176 and later first shows a model only a
 skill's **name**, not its description, so the names say what the skills do. It follows the
 [Agent Plugins](https://agent-plugins.org) format: `plugin.json`, `mcp.json`,
 `skills/`. Install steps are in the
-[top-level README](../README.md#use-it-from-the-chatgpt-desktop-app-plugin).
+[top-level README](../README.md#use-it-in-the-chatgpt-desktop-app-in-codex-mode-plugin).
 
 An app starts a plugin's tools from its own copy of the plugin, without your
 shell's `PATH` or variables, so `iapi-agent connect-plugin` puts what it
