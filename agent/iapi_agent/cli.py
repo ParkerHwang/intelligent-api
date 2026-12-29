@@ -35,7 +35,11 @@ def main(argv: list[str] | None = None) -> int:
         env = os.environ.get("IAPI_AGENT_USERS_FILE")
         path = a.users_file or (Path(env) if env else
                                 Settings.__dataclass_fields__["users_file"].default_factory())  # type: ignore[misc]
-        key = add_user(path, a.name, Role(a.role))
+        try:
+            key = add_user(path, a.name, Role(a.role))
+        except ValueError as e:
+            print(f"{e} in {path}. If you lost its key, add a user with another name.", file=sys.stderr)
+            return 2
         print(f"added {a.name} ({a.role}) to {path}")
         print(f"key (shown once, keep it private): {key}")
         return 0

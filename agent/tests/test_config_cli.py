@@ -53,3 +53,5 @@ def test_add_user_writes_the_file_serve_reads(tmp_path, monkeypatch, capsys):
     assert p.exists() and not (tmp_path / "home" / ".intelligent-api").exists()
     key = capsys.readouterr().out.split("keep it private): ")[1].strip()
     assert UserStore.load(p).authenticate(f"Bearer {key}").name == "parker"
+    assert cli.main(["add-user", "parker", "owner"]) == 2  # said in words, not a traceback
+    assert "already exists" in capsys.readouterr().err
