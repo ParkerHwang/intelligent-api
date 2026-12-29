@@ -190,6 +190,12 @@ again: the app uses its own copy of the plugin. To take it out:
 `iapi-agent disconnect-plugin` (its key stops working at once; your APIs and
 data stay), then `codex plugin remove intelligent-api@intelligent-api`.
 
+**The server on another of your computers (preview).** Run `iapi-agent share` on
+the computer with the server, and the `iapi-agent link ...` line it prints on
+this one. No account and no port to open; you still approve on the computer
+with the server, and its `/api` still answers only there. What is encrypted, who sees what and what is not tested yet:
+[agent/README.md](agent/README.md#two-computers).
+
 **Where it works.** This first version is for **Codex mode** of the ChatGPT
 desktop app. Checked on a Mac mini (GPT-6.3 Astra High, full access on, one run
 each): with the plugin picked, it made a notes API, extended it with a due
@@ -258,7 +264,8 @@ above, or the owner calling the Go admin API (`/v1`) directly.
 | Turning a plain-text request into a contract on the server (`POST /v1/requests`, default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
 | `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). In signed-in runs on the owner's Mac mini (Codex 0.178.0-alpha.5, own sign-in) the lockdown and signed-out checks pass, one real proposal succeeded, and the **full smoke with a real model passed 1 of 2 runs**: the other stopped at the second call with HTTP 503 after about 2 minutes, storing nothing (cause not confirmed). See [Preview limits](docs/app-server-planner.md#preview-limits) |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
-| Public exposure, tunnels, deploy | **Not built**, on purpose |
+| Your agent on one computer, the server on another (`iapi-agent share` / `link`) | **Real**, preview: the four agent tools only, encrypted end to end; run between processes on one machine so far. `/api` still answers only on the server's computer |
+| Public exposure, deploy | **Not built**, on purpose |
 
 ### How `-planner codex` works
 

@@ -12,9 +12,10 @@ real model is called.
 | `go test ./...` with `IAPI_REQUIRE_DB=1` | contract policy, planners, engine (transactions, snapshots, restore, locks, content hash), HTTP handlers; real PostgreSQL 16 | 35 tests; only the owner's live sign-in test may skip |
 | Real Codex app-server, signed out | protocol, sign-in check, tool lockdown against the official Codex 0.177.4 binary | 2 of the Go tests above |
 | `scripts/smoke.sh` with the mock planner | the whole server path in a throwaway PostgreSQL: create, extend, restore | must end with `SMOKE PASS` |
-| Agent layer, default install | a fresh venv with `pip install -e 'agent[test]'`; `anthropic` and `openai` must not be importable; `iapi-agent mcp` as a stdio subprocess proposes, then the owner approves, against the real Go server | 79 tests that need no model SDK |
-| Agent layer, with the model extras | `pip install -e 'agent[test,models]'`; every agent test, including the model loop and the real Go server | 198 tests, none may skip |
+| Agent layer, default install | a fresh venv with `pip install -e 'agent[test]'`; `anthropic` and `openai` must not be importable; `iapi-agent mcp` as a stdio subprocess proposes, then the owner approves, against the real Go server | 97 tests that need no model SDK |
+| Agent layer, with the model extras | `pip install -e 'agent[test,models]'`; every agent test, including the model loop and the real Go server | 216 tests, none may skip |
 | Plugin | both agent-layer rows above include it: the package's files, `connect-plugin`, each setup problem and its next step, `iapi-agent approve`, an installed copy started with only a home folder against the real Go server, and the official Codex 0.177.4 binary (signed out) installing it and listing its tools | 26 tests |
+| Two computers | `agent/tests/test_link.py`, in both agent-layer rows: real iroh connections on loopback without a relay. The code (once, ten minutes, five guesses), a linked computer as an editor only, a computer that is not linked, a wrong key at the right address, removal, a lost answer, malformed requests | 18 tests |
 | Agent bench | scenarios against the real Go server and PostgreSQL, scripted model | 61 checks |
 | Model eval, dry run | the eval harness with scripted reference answers (checks the harness, not a model) | 40/40 |
 
@@ -33,6 +34,13 @@ python -m pytest -q                                     # unit tests: FakeGo + s
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test python -m pytest -q
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test python bench/run_bench.py --out bench.json
 ```
+
+Linking two computers, through a relay and with every UDP packet dropped, is not
+in CI. It was run by hand on Linux: `scripts/link-trial.sh` as one user, the
+plugin's launcher with another home folder, and iroh's own relay server
+(`iroh-relay` 1.7.0) on loopback, named in `IAPI_LINK_RELAY`. The tools listed,
+proposed and asked for a memo API; a second run of the script connected again
+without a new code.
 
 Bench results and the agent layer's design: [agent-layer.md](agent-layer.md).
 Signed-in runs of the server-side Codex planner: [app-server-planner.md](app-server-planner.md)

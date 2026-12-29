@@ -1,11 +1,12 @@
 ---
 name: make-or-extend-backend-api
-description: Make, extend or look up backend APIs on the person's own intelligent-api server on this computer. Use it when they ask for a backend API, an endpoint or a place to store data for their app (for example "make a notes API", "메모 API 만들어줘", "add a due date to notes"), or ask which APIs they have.
+description: Make, extend or look up backend APIs on the person's own intelligent-api server, on this computer or on one they linked. Use it when they ask for a backend API, an endpoint or a place to store data for their app (for example "make a notes API", "메모 API 만들어줘", "add a due date to notes"), or ask which APIs they have.
 ---
 
 # Make an API with intelligent-api
 
-The server, its database and this app are on one computer. You propose a
+The server and its database are on this computer, or on another one that the
+person linked: then results have a `where` line that names it. You propose a
 change; the person approves it. You cannot apply anything.
 
 If the tools `list_contracts`, `get_contract`, `propose_change` and
@@ -34,7 +35,9 @@ instead. Do not build a replacement backend and do not say an API was made.
 
 When they say they approved it, call `get_contract` to check before you say
 it is live. The API is then at `http://127.0.0.1:8787/api/<name>` (GET lists,
-POST adds a row), unless they run the server on another address.
+POST adds a row), unless they run the server on another address. With a linked
+computer, that address works only on that computer: say so, and do not call it
+from here.
 
 ## Rules
 
