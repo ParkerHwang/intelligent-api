@@ -80,7 +80,10 @@ PIDS+=($!)
 rc=0
 "$AGENT" share --minutes "$MINUTES" "$@" & SHARE=$!
 PIDS+=("$SHARE")
+trap 'rc=130' INT  # Ctrl-C ends share, not this script: the list below still comes
 wait "$SHARE" || rc=$?
+if [ "$rc" = 130 ]; then kill "$SHARE" 2>/dev/null || true; wait "$SHARE" || true; fi
+trap 'exit 130' INT
 
 echo "waiting for the owner's approval here:"
 "$(dirname "$(readlink -f "$AGENT")")/python" - "$IAPI_URL" "$HOME/.intelligent-api/agent.db" <<'PY'

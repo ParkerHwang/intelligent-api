@@ -1,8 +1,9 @@
-"""Use the intelligent-api on another of your computers (`iapi-agent share` there, `iapi-agent link` here).
+"""Use the intelligent-api on another of your computers (`iapi-agent share` there, the code pasted here).
 
 The computer that has the server runs `share`. It prints a code that works once, for ten minutes.
-`link CODE` on the computer you work on trades the code for a lasting link, and from then on the
-plugin's four tools run on the other computer.
+On the computer you work on, the code goes into the chat (link_tool.py) or after `iapi-agent link`.
+Either trades it for a lasting link, and from then on the plugin's four tools run on the other
+computer.
 
 The way between them is iroh (https://iroh.computer): each computer has its own key pair, dials
 the other by its public key, and the two talk over QUIC with TLS 1.3, encrypted end to end. No
@@ -40,6 +41,7 @@ from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from . import connection
+from .asking import korean
 from .audit import Audit
 from .auth import Role, User, write_private
 from .config import LOOPBACK_HOSTS
@@ -69,7 +71,11 @@ Say = Callable[[str], None]
 
 
 class LinkError(Exception):
-    """A person can read it as it is."""
+    """A person can read it as it is. `kind` is for the model."""
+
+    def __init__(self, text: str, kind: str = "link_not_usable"):
+        super().__init__(text)
+        self.kind = kind
 
 
 class Broken(Exception):
@@ -156,14 +162,21 @@ class Address:
         return i.EndpointAddr(i.EndpointId.from_string(self.id), self.relay, list(self.direct))
 
 
-def make_code(a: Address, secret: bytes) -> str:
-    where = json.dumps({"r": a.relay, "d": list(a.direct), "o": a.own_relay}, separators=(",", ":")).encode()
+def make_code(a: Address, secret: bytes, name: str) -> str:
+    where = json.dumps({"r": a.relay, "d": list(a.direct), "o": a.own_relay, "n": name}, separators=(",", ":")).encode()
     body = secret + bytes.fromhex(a.id) + where
     return CODE_PREFIX + base64.b32encode(hashlib.sha256(body).digest()[:4] + body).decode().rstrip("=").lower()
 
 
-def read_code(code: str) -> tuple[Address, str]:
-    bad = LinkError("that is not a whole link code. Copy all of it, from iapi1 to the end, and try again")
+@dataclass(frozen=True)
+class Code:
+    server: Address
+    secret: str
+    name: str | None  # what the computer that made it calls itself; not proven
+
+
+def read_code(code: str) -> Code:
+    bad = LinkError("that is not a whole link code. Copy all of it, from iapi1 to the end, and try again", "bad_code")
     text = "".join(code.split()).lower()
     if not text.startswith(CODE_PREFIX) or len(text) > 2000:
         raise bad
@@ -174,9 +187,9 @@ def read_code(code: str) -> tuple[Address, str]:
         if hashlib.sha256(body).digest()[:4] != check:
             raise ValueError("checksum")
         w = json.loads(body[48:])
-        return (Address.from_json({"id": body[16:48].hex(), "relay": w["r"], "direct": w["d"], "own_relay": w["o"]}),
-                body[:16].hex())
-    except (ValueError, KeyError, TypeError):
+        server = Address.from_json({"id": body[16:48].hex(), "relay": w["r"], "direct": w["d"], "own_relay": w["o"]})
+        return Code(server, body[:16].hex(), clean_name(w["n"]) if isinstance(w.get("n"), str) else None)
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise bad from None
 
 
@@ -271,7 +284,7 @@ def new_code(address: Address, now: float | None = None) -> str:
         assert d is not None
         d["code"] = {"sha256": _digest(secret.hex()), "expires": (now or time.time()) + CODE_SECONDS, "misses": 0}
         _save(share_file(), d)
-    return make_code(address, secret)
+    return make_code(address, secret, clean_name(d.get("name") or platform.node()))
 
 
 def redeem(secret: str, peer_id: str, name: str, now: float | None = None) -> Peer | None:
@@ -480,7 +493,7 @@ async def share(env: dict[str, str], *, name: str | None = None, want_code: bool
             if d is None or not d.get("address"):
                 say("the other window has not reached a relay yet, so a code would not work; look at what it says")
                 return 2
-            _tell_code(new_code(Address.from_json(d["address"])), say)
+            await _tell_code(new_code(Address.from_json(d["address"])), say)
             return 0
 
         relay = own_relay(env)
@@ -518,7 +531,7 @@ async def share(env: dict[str, str], *, name: str | None = None, want_code: bool
             if want_code or not linked:
                 if address.relay is None:
                     say("This code works only on the same network, and only until this stops.")
-                _tell_code(new_code(address), say)
+                await _tell_code(new_code(address), say)
             waiting = asyncio.ensure_future(stop.wait())
             await asyncio.wait({run, waiting}, timeout=minutes * 60 if minutes else None,
                                return_when=asyncio.FIRST_COMPLETED)
@@ -554,9 +567,16 @@ async def _where(endpoint, relay: str | None) -> Address:
     return Address(str(a.id()), url, () if url else tuple(a.direct_addresses()), relay is not None)
 
 
-def _tell_code(code: str, say: Say) -> None:
-    say(f"To link a computer, run this on it within {CODE_SECONDS // 60} minutes. The code works once:")
-    say(f"  iapi-agent link {code}")
+async def _tell_code(code: str, say: Say) -> None:
+    minutes = CODE_SECONDS // 60
+    if await korean():
+        say(f"다른 컴퓨터에서 쓰려면, 그 컴퓨터의 Codex 채팅에 아래 한 줄을 붙여 넣으세요. {minutes}분 안에 한 번만 쓸 수 있어요.")
+        say(f"\n  이 코드로 intelligent-api를 연결해 줘: {code}\n")
+        say("그 컴퓨터에는 intelligent-api 플러그인이 있어야 해요. 터미널로 하려면: iapi-agent link 코드")
+        return
+    say(f"To use this from your other computer, paste this line into a Codex chat there. It works once, within {minutes} minutes:")
+    say(f"\n  Connect intelligent-api with this code: {code}\n")
+    say("That computer needs the intelligent-api plugin. Or, in Terminal there: iapi-agent link CODE")
 
 
 # --- the computer the person works on ----------------------------------------
@@ -706,40 +726,46 @@ class LinkedServer:
                                                 "Then ask again.")
         if reply.get("refused") == "not_linked":
             return _err("not_linked", f"{there} no longer accepts this computer; nothing was done",
-                        next_step=TELL_PERSON + f"Run `iapi-agent share --new-code` on {there}, then the "
-                                                f"`iapi-agent link` command that it prints on this computer.")
+                        next_step=TELL_PERSON + f"Run `iapi-agent share --new-code` on {there}, then paste "
+                                                "the line that it prints into this chat.")
         content, error = reply.get("content"), reply.get("error")
         if not (isinstance(reply.get("ok"), bool) and isinstance(content, str) and isinstance(error, str | None)):
             return _err("bad_answer", f"{there} gave an answer this version does not understand; update both computers")
         return ToolOutcome(reply["ok"], content, error)
 
 
-async def link(code: str, env: dict[str, str], *, name: str | None = None, say: Say = _print) -> int:
-    server, secret = read_code(code)
+async def pair(code: Code, *, name: str | None = None) -> tuple[LinkedServer, str]:
+    """Trades the code for a link and saves it. The open connection and the other computer's name.
+    A LinkError leaves everything here as it was."""
     problem = connection.program_problem()
     if problem:
-        say(f"{problem}. Nothing was changed.")
-        return 2
+        raise LinkError(f"{problem}. Nothing was changed.")
     old = _load(link_file())
     # The same key as before, so that the other computer knows this one again.
     key = old["key"] if old and re.fullmatch(r"[0-9a-f]{64}", str(old.get("key"))) else _new_key()
     far = LinkedServer()
     try:
-        trial = Link(key, server, "")
-        reply, _ = await far.ask(trial, {"op": "pair", "secret": secret, "name": clean_name(name or platform.node())},
-                                 CONNECT_SECONDS)
+        reply, _ = await far.ask(Link(key, code.server, ""), {"op": "pair", "secret": code.secret,
+                                                              "name": clean_name(name or platform.node())}, CONNECT_SECONDS)
         if reply is None:
-            say("the other computer did not answer. Check that it is online and that `iapi-agent share` is still "
-                "running there. Nothing was changed here.")
-            return 1
+            raise LinkError("the other computer did not answer. Check that it is online and that `iapi-agent share` is "
+                            "still running there. Nothing was changed here.", "other_computer_unreachable")
         if reply.get("ok") is not True or not isinstance(reply.get("name"), str):
-            say("the other computer did not accept this code. A code works once, for ten minutes. Make a new one there: "
-                "iapi-agent share --new-code . Nothing was changed here.")
-            return 1
+            raise LinkError("the other computer did not accept this code. A code works once, for ten minutes. Make a new "
+                            "one there: iapi-agent share --new-code . Nothing was changed here.", "code_not_accepted")
         there = clean_name(reply["name"])
         connection.make_program_link()
-        found = far._link.server if far._link else server  # at which relay it answered
+        found = far._link.server if far._link else code.server  # at which relay it answered
         _save(link_file(), {"format": FORMAT, "key": key, "server": found.to_json(), "server_name": there})
+        return far, there
+    except BaseException:
+        await far.close()
+        raise
+
+
+async def link(code: str, *, name: str | None = None, say: Say = _print) -> int:
+    far, there = await pair(read_code(code), name=name)
+    try:
         say(f"linked: the plugin on this computer now uses the intelligent-api on {there}. To undo: iapi-agent unlink")
         return await _check(far, say)
     finally:

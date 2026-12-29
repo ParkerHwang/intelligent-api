@@ -5,6 +5,7 @@ no internet here; scripts/link-trial.sh is the whole thing with a relay."""
 import asyncio
 import json
 import stat
+from types import SimpleNamespace
 
 import pytest
 from mcp import Client
@@ -71,15 +72,15 @@ def run(coro):
 
 
 async def join(there, said=None):
-    assert await link.link(there.code(), {}, name="mac-mini", say=(said if said is not None else []).append) == 0
+    assert await link.link(there.code(), name="mac-mini", say=(said if said is not None else []).append) == 0
 
 
 # --- the code ----------------------------------------------------------------
 
 def test_a_code_carries_the_address_and_notices_a_typing_mistake():
     a = Address(ID, "https://relay.example./")
-    code = link.make_code(a, b"s" * 16)
-    assert link.read_code(f"  {code[:40]}\n{code[40:]} ") == (a, (b"s" * 16).hex())
+    code = link.make_code(a, b"s" * 16, "linux-box")
+    assert link.read_code(f"  {code[:40]}\n{code[40:]} ") == link.Code(a, (b"s" * 16).hex(), "linux-box")
     wrong = code[:50] + ("a" if code[50] != "a" else "b") + code[51:]
     for bad in (wrong, code[:-9], "", "iapi1", "iapi1!!", "x" * 5000):
         with pytest.raises(LinkError, match="not a whole link code"):
@@ -91,7 +92,7 @@ def test_a_code_works_once_for_ten_minutes_and_only_five_guesses():
     a = Address(ID, "https://relay.example./")
 
     def secret(now=None):
-        return link.read_code(link.new_code(a, now=now))[1]
+        return link.read_code(link.new_code(a, now=now)).secret
     s = secret()
     assert s not in link.share_file().read_text()  # only its hash is kept
     assert stat.S_IMODE(link.share_file().stat().st_mode) == 0o600
@@ -300,9 +301,9 @@ def test_a_refused_code_changes_nothing_here(there):
         async with there:
             used = there.code()
             there.code()
-            said = []
-            assert await link.link(used, {}, say=said.append) == 1
-            assert "did not accept this code" in said[0] and not link.link_file().exists()
+            with pytest.raises(LinkError, match="did not accept this code"):
+                await link.link(used)
+            assert not link.link_file().exists()
             assert not connection.program_link().exists()
     run(flow())
 
@@ -364,10 +365,13 @@ def test_share_with_linked_computers_keeps_trying_when_no_relay_answers():
     assert "keeps trying" in said[1] and not any("iapi1" in s for s in said)
 
 
-def test_the_link_commands_answer_plainly_when_there_is_nothing(capsys):
+def test_the_link_commands_answer_plainly_when_there_is_nothing(capsys, monkeypatch):
     assert cli.main(["link"]) == 1 and "not linked" in capsys.readouterr().out
     assert cli.main(["unlink"]) == 0 and "was not linked" in capsys.readouterr().out
     assert cli.main(["unshare"]) == 0 and "none" in capsys.readouterr().out
+    # A coding agent's shell is not a person at a terminal.
+    assert cli.main(["link", "nonsense"]) == 2 and "for a person" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     assert cli.main(["link", "nonsense"]) == 2 and "not a whole link code" in capsys.readouterr().err
     link.link_file().parent.mkdir(exist_ok=True)
     link.link_file().write_text("broken")

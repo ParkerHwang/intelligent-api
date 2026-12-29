@@ -191,8 +191,8 @@ again: the app uses its own copy of the plugin. To take it out:
 data stay), then `codex plugin remove intelligent-api@intelligent-api`.
 
 **The server on another of your computers (preview).** Run `iapi-agent share` on
-the computer with the server, and the `iapi-agent link ...` line it prints on
-this one. No account and no port to open; you still approve on the computer
+the computer with the server and paste the line it prints into a chat here. A
+window asks you to confirm. No account and no port to open; you still approve on the computer
 with the server, and its `/api` still answers only there. What is encrypted, who sees what and what is not tested yet:
 [agent/README.md](agent/README.md#two-computers).
 
@@ -264,7 +264,7 @@ above, or the owner calling the Go admin API (`/v1`) directly.
 | Turning a plain-text request into a contract on the server (`POST /v1/requests`, default) | **MOCKED**: `MockPlanner` is a fixed text parser, no model, no network |
 | `-planner codex`: your own `codex app-server` | **Real client code**, tested here against a **TEST DOUBLE** (`internal/fakeappserver`) and against the real Codex 0.177.4 app-server *signed out* (protocol, sign-in check, tool lockdown). In signed-in runs on the owner's Mac mini (Codex 0.178.0-alpha.5, own sign-in) the lockdown and signed-out checks pass, one real proposal succeeded, and the **full smoke with a real model passed 1 of 2 runs**: the other stopped at the second call with HTTP 503 after about 2 minutes, storing nothing (cause not confirmed). See [Preview limits](docs/app-server-planner.md#preview-limits) |
 | App-user auth on `/api` | **Not built** (anyone who can reach the port can read/write) |
-| Your agent on one computer, the server on another (`iapi-agent share` / `link`) | **Real**, preview: the four agent tools only, encrypted end to end; run between processes on one machine so far. `/api` still answers only on the server's computer |
+| Your agent on one computer, the server on another (`iapi-agent share` / `link`) | **Real**, preview: the four agent tools only, encrypted end to end. Run once between a Linux server on the internet and a Mac. `/api` still answers only on the server's computer |
 | Public exposure, deploy | **Not built**, on purpose |
 
 ### How `-planner codex` works

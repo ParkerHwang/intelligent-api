@@ -256,7 +256,9 @@ On the computer with the server, and leave it running:
 iapi-agent share          # prints a code that works once, for ten minutes
 ```
 
-On the computer you work on, in Terminal:
+On the computer you work on, with the plugin installed, paste the line that
+`share` prints into a chat. The agent calls `link_computer`, and a window asks
+you whether to link. Or in Terminal:
 
 ```sh
 iapi-agent link CODE      # the whole iapi1... code
@@ -281,11 +283,28 @@ public key alone, over QUIC with TLS 1.3, encrypted end to end.
 | What can a computer that is not linked do? | Finish a handshake, if it knows the public key, and try a code: five wrong tries end the code, and it is disconnected after 20 seconds |
 | Who sees what on the way? | When there is no direct path, a relay carries the encrypted traffic. It cannot read it. It sees both IP addresses, when they talk and how much. A code holds no IP address |
 | Whose relay? | By default the public ones of the people who make iroh: free, no account, "development and hobby use only", rate limited, no promise that they are up. `IAPI_LINK_RELAY=https://...` on the server's computer uses only your own ([iroh-relay](https://crates.io/crates/iroh-relay)). iroh's public address lookup is not used, so neither computer publishes where it is |
+| Could a web page or a file make the agent link to someone else's computer? | Not without you. `link_computer` contacts nobody until you say yes, outside the model: see below. An agent with full access to your computer can do what you can do, though, a click included |
 | If the answer is lost? | The same call is sent once more with the same id, and the server gives the answer it already has. If that fails too, the tool says that the call may have run. Nothing is applied either way |
 | Where are the keys? | `~/.intelligent-api/share.json` and `link.json` (0600). Whoever can read `link.json` can act as that computer: remove it with `unshare` |
 
 `error` values on top of the ones above: `other_computer_unreachable`,
-`not_linked`, `answer_lost`, `link_not_usable`.
+`not_linked`, `answer_lost`, `link_not_usable`; from `link_computer`: `bad_code`,
+`code_not_accepted`, `person_said_no`, `no_answer`, `not_confirmed`, `cannot_ask`,
+`already_asking`.
+
+**Who is asked, and where** (`asking.py`). On a Mac, the tool opens a window of
+the system's own. Elsewhere, or if the window cannot open, it asks through the
+app (an MCP form). What Codex 0.177.4 does with that form was checked with the
+real program on Linux and a scripted model:
+
+| Codex's permission | What the person sees | Without their yes |
+|---|---|---|
+| Ask for approval | Codex's own "allow this tool", then the form | not linked |
+| Approve for me | the form; the automatic reviewer does not answer it | not linked |
+| Full access | the form only if the app says that it can show one; else nothing | not linked, and the answer says why |
+
+With full access Codex answers a form without fields by itself, with yes. So the
+form has a field that must come back true.
 
 **What the network must allow:** outgoing connections to port 443 of the relays
 (`*.relay.n0.iroh.link`), as a WebSocket. UDP is not needed; with it, the two
@@ -298,16 +317,16 @@ package has no proxy setting and does not use `HTTPS_PROXY` for relays.
 **Not yet:** the APIs themselves. `/api/...` answers only on the computer with the
 server, so an app on this one cannot read or save rows through the link.
 
-A coding agent's sandbox may stop `share` and `link` ("Operation not permitted"):
-run them yourself in Terminal. The Codex CLI starts a plugin's tools outside
-that sandbox (checked with Codex 0.177.4 on Linux; not yet on a Mac).
+A coding agent's sandbox may stop `share` ("Operation not permitted"): run it
+yourself in Terminal. `link CODE` refuses to run without a terminal. Codex starts
+a plugin's tools outside that sandbox, so `link_computer` can reach the network.
 
 To try it with nothing to set up on the server's side, `scripts/link-trial.sh`
 runs a throwaway server and `share` in one foreground command.
 
 **This is a preview.** It has run between separate processes on one Linux
-machine, directly and through a relay with all UDP blocked. It has not run
-between two real computers yet. Wheels exist for Apple silicon Macs and for
+machine, directly and through a relay with all UDP blocked, and once between a
+Linux server on the internet and a Mac, directly. Wheels exist for Apple silicon Macs and for
 Linux on x86-64 and arm64 (glibc 2.28 or newer, or musl); elsewhere everything
 but `share` and `link` works.
 

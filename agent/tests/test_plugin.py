@@ -478,4 +478,5 @@ def test_real_codex_installs_the_plugin_and_lists_its_tools(home, tmp_path):
     finally:
         p.kill()
         p.wait()
-    assert sorted(servers["intelligent-api"]["tools"]) == ["get_contract", "list_contracts", "propose_change", "request_apply"]
+    assert sorted(servers["intelligent-api"]["tools"]) == ["get_contract", "link_computer", "list_contracts",
+                                                             "propose_change", "request_apply"]
