@@ -108,3 +108,51 @@ def test_mcp_calls_are_rate_limited(go_client):
     outs = anyio.run(main)
     assert [o.is_error for o in outs] == [False, False, True, False]
     assert text(outs[2])["error"] == "rate_limited" and m.snapshot()["rate_limited_requests"] == 1
+
+
+# --- what an MCP client sees: it decides by these, so they must say what each tool really does ---
+
+def test_tools_carry_true_annotations_and_plain_descriptions(go_client):
+    async def listed(c):
+        return {t.name: t for t in (await c.list_tools()).tools}, c.instructions
+    (tools, instructions), _, _ = run(go_client, EDITOR, Ledger(), listed)
+    want = {"list_contracts": (True, True), "get_contract": (True, True),
+            "propose_change": (False, False), "request_apply": (False, True)}
+    for name, (read_only, idempotent) in want.items():
+        a = tools[name].annotations
+        assert (a.read_only_hint, a.idempotent_hint) == (read_only, idempotent), name
+        assert a.destructive_hint is False and a.open_world_hint is False, name  # nothing here deletes or leaves this computer
+        assert tools[name].title and a.title == tools[name].title
+    ra = tools["request_apply"].description
+    assert "approval list on this computer" in ra and "contacts nobody" in ra and "changes no API or data" in ra
+    assert "Ask an owner" not in ra  # read as "contact a person" by a real client
+    pc = tools["propose_change"].description
+    assert "NOT yet in the owner's approval list" in pc and "request_apply" in pc
+    assert "request_apply" in instructions and "contacts nobody" in instructions
+    assert "only after request_apply succeeded" in instructions
+
+
+def test_propose_result_says_the_next_step_and_request_result_says_it_is_listed(tmp_path, go_client, fake_go):
+    async def flow(c):
+        p = text(await c.call_tool("propose_change", NOTES))
+        a = text(await c.call_tool("request_apply", {"proposal_id": p["id"], "summary": "notes"}))
+        again = text(await c.call_tool("request_apply", {"proposal_id": p["id"], "summary": "notes"}))
+        return p, a, again
+    (p, a, again), _, _ = run(go_client, EDITOR, Ledger(tmp_path / "a.db"), flow)
+    assert p["status"] == "needs_confirmation" and p["in_approval_list"] is False
+    assert f"call request_apply with proposal_id {p['id']}" in p["next_step"] and "Not in the approval list yet" in p["next_step"]
+    assert a["in_approval_list"] is True and f"approval {a['approval_id']}" in a["next_step"]
+    assert again["approval_id"] == a["approval_id"]  # idempotent, as annotated
+    assert fake_go.contracts == {}  # neither tool applied anything
+
+
+def test_noop_and_blocked_results_say_not_to_request(go_client, fake_go):
+    fake_go.contracts["notes"] = {"resource": "notes", "version": 1, "fields": NOTES["fields"]}
+    breaking = {"resource": "notes", "fields": [{"name": "title", "type": "int", "required": True, "default": None}]}
+
+    async def flow(c):
+        return text(await c.call_tool("propose_change", NOTES)), text(await c.call_tool("propose_change", breaking))
+    (noop, blocked), _, _ = run(go_client, EDITOR, Ledger(), flow)
+    assert noop["status"] == "noop" and "Do not call request_apply" in noop["next_step"]
+    assert blocked["status"] == "blocked" and "Do not call request_apply" in blocked["next_step"]
+    assert noop["in_approval_list"] is False and blocked["in_approval_list"] is False

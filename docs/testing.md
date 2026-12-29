@@ -12,8 +12,8 @@ real model is called.
 | `go test ./...` with `IAPI_REQUIRE_DB=1` | contract policy, planners, engine (transactions, snapshots, restore, locks, content hash), HTTP handlers; real PostgreSQL 16 | 34 tests; only the owner's live sign-in test may skip |
 | Real Codex app-server, signed out | protocol, sign-in check, tool lockdown against the official Codex 0.177.4 binary | 2 of the Go tests above |
 | `scripts/smoke.sh` with the mock planner | the whole server path in a throwaway PostgreSQL: create, extend, restore | must end with `SMOKE PASS` |
-| Agent layer, default install | a fresh venv with `pip install -e 'agent[test]'`; `anthropic` and `openai` must not be importable; `iapi-agent mcp` as a stdio subprocess proposes, then the owner approves, against the real Go server | 50 tests that need no model SDK |
-| Agent layer, with the model extras | `pip install -e 'agent[test,models]'`; every agent test, including the model loop and the real Go server | 169 tests, none may skip |
+| Agent layer, default install | a fresh venv with `pip install -e 'agent[test]'`; `anthropic` and `openai` must not be importable; `iapi-agent mcp` as a stdio subprocess proposes, then the owner approves, against the real Go server | 53 tests that need no model SDK |
+| Agent layer, with the model extras | `pip install -e 'agent[test,models]'`; every agent test, including the model loop and the real Go server | 172 tests, none may skip |
 | Agent bench | scenarios against the real Go server and PostgreSQL, scripted model | 61 checks |
 | Model eval, dry run | the eval harness with scripted reference answers (checks the harness, not a model) | 40/40 |
 
