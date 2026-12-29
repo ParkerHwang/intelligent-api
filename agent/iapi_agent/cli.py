@@ -56,7 +56,11 @@ def _link_command(a: argparse.Namespace) -> int:
                                           same_network=a.same_network))
         if a.cmd == "unlink":
             return asyncio.run(link.unlink())
-        return asyncio.run(link.link(a.code, env, name=a.name) if a.code else link.check())
+        if a.code and not sys.stdin.isatty():  # like new-key and approve; a chat has link_computer, which asks
+            print("link CODE is for a person at a terminal; nothing was changed. In a chat, paste the code there.",
+                  file=sys.stderr)
+            return 2
+        return asyncio.run(link.link(a.code, name=a.name) if a.code else link.check())
     except link.LinkError as e:
         print(e, file=sys.stderr)
         return 2

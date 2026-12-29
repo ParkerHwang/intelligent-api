@@ -32,6 +32,7 @@ from .auth import Role, User, UserStore
 from .config import approval_url
 from .connection import Backend, SavedBackend, SetupProblem, program_link
 from .goclient import GoClient
+from .link_tool import SPEC as LINK_TOOL
 from .metrics import Metrics
 from .ratelimit import RateLimiter
 from .tools import TELL_PERSON, ToolExecutor, ToolOutcome, _err, tools_for
@@ -39,8 +40,8 @@ from .tools import TELL_PERSON, ToolExecutor, ToolOutcome, _err, tools_for
 INSTRUCTIONS = (
     # Codex shows a model only about the first 240 characters of this until it opens a tool, so
     # what the tools are for comes first.
-    "Use when the person asks for a backend API or a place to store their app's data: make, extend or list "
-    "APIs on their own intelligent-api server, here or on their linked computer. To change an API: (1) propose_change, "
+    "Use when the person asks for a backend API or a place to store their app's data, or pastes a link code "
+    "(iapi1...): make, extend or list APIs on their own server, here or on a linked computer. To change an API: (1) propose_change, "
     "then (2) if its status is needs_confirmation and the person asked for the change, request_apply with the "
     "returned id. request_apply only adds the proposal to the owner's approval list on the server's computer; it "
     "contacts nobody and changes no data. Nothing is applied until the owner approves it outside MCP, so never "
@@ -123,6 +124,11 @@ class ToolCalls:
         return out
 
 
+class PersonTool(Protocol):
+    """A tool that asks the person before it does anything (link_tool.LinkTool). Needs a live client."""
+    async def __call__(self, ctx, params: types.CallToolRequestParams) -> ToolOutcome | types.InputRequiredResult: ...
+
+
 class Elsewhere(Protocol):
     """The intelligent-api of another computer (link.LinkedServer)."""
     def name(self) -> str | None: ...  # None: this computer's own server is used
@@ -131,10 +137,11 @@ class Elsewhere(Protocol):
 
 def build(resolve: Callable[[], Backend | SetupProblem | None], metrics: Metrics, audit: Audit, *,
           calls_per_minute: int = 30, clock=None, program: str = "iapi-agent",
-          elsewhere: Elsewhere | None = None) -> Server:
+          elsewhere: Elsewhere | None = None, linker: PersonTool | None = None) -> Server:
     """`resolve` is asked on every call for what to call as whom. None: the key is not valid (any more).
     A SetupProblem: nothing works yet, and it says what the person can do. While `elsewhere` has a
-    name, calls go to that computer instead, and its server decides everything."""
+    name, calls go to that computer instead, and its server decides everything. `linker` is what sets
+    that name from a chat; it is offered on this computer only, never to a linked one."""
     calls = ToolCalls(metrics, audit, event="mcp_tool", calls_per_minute=calls_per_minute, clock=clock, program=program)
 
     async def list_tools(ctx, params) -> types.ListToolsResult:
@@ -150,11 +157,16 @@ def build(resolve: Callable[[], Backend | SetupProblem | None], metrics: Metrics
                            title=t.hints.title, read_only_hint=t.hints.read_only,
                            destructive_hint=t.hints.destructive, idempotent_hint=t.hints.idempotent,
                            open_world_hint=t.hints.open_world))
-            for t in specs])
+            for t in specs] + ([LINK_TOOL] if linker else []))
 
-    async def call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
+    async def call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult | types.InputRequiredResult:
         args = params.arguments or {}
-        if elsewhere and elsewhere.name():
+        if linker and params.name == LINK_TOOL.name:
+            out = await linker(ctx, params)
+            if isinstance(out, types.InputRequiredResult):
+                return out
+            audit.write("link", session=calls.session, tool=params.name, ok=out.ok, error=out.error_kind)
+        elif elsewhere and elsewhere.name():
             out = await elsewhere.call(params.name, args)
             audit.write("linked_tool", session=calls.session, tool=params.name[:60], ok=out.ok, error=out.error_kind)
         else:
@@ -171,9 +183,10 @@ def main(plugin: bool = False) -> int:
     limit = int(os.environ.get("IAPI_AGENT_MCP_RATE_LIMIT", 30))
     if plugin:
         from .link import LinkedServer
-        saved = SavedBackend()
+        from .link_tool import LinkTool
+        saved, far = SavedBackend(), LinkedServer()
         return _serve(build(saved, Metrics(), Audit(saved.audit_log()), calls_per_minute=limit,
-                            program=str(program_link()), elsewhere=LinkedServer()))
+                            program=str(program_link()), elsewhere=far, linker=LinkTool(far)))
 
     s = Settings.from_env()
     header = "Bearer " + os.environ.get("IAPI_AGENT_KEY", "")

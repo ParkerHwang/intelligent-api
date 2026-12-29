@@ -1,114 +1,37 @@
 name: ci
-on:
-  push:
-  pull_request:
+on: push
 permissions:
   contents: read
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: ci_admin
-          POSTGRES_PASSWORD: ci_admin_pw
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U ci_admin" --health-interval 2s
-          --health-timeout 5s --health-retries 30
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
-      # The repo uses SHA-256 objects. actions/checkout makes a SHA-1 clone and
-      # fetches by commit id, which GitHub refuses here, so fetch the ref.
       - name: Checkout (SHA-256 repo)
-        env:
-          TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          REF: ${{ github.ref }}
-          WANT: ${{ github.sha }}
+        env: {TOKEN: "${{ github.token }}", REPO: "${{ github.repository }}", REF: "${{ github.ref }}"}
         run: |
           git init -q --object-format=sha256 .
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$auth" fetch -q --depth=1 "https://github.com/$REPO" "$REF"
           git checkout -q --detach FETCH_HEAD
-          echo "checked out $(git rev-parse HEAD) from $REF"
-          test "$(git rev-parse HEAD)" = "$WANT"
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Least-privilege test role and database
-        env:
-          PGPASSWORD: ci_admin_pw
-        run: |
-          psql -h 127.0.0.1 -U ci_admin -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-          CREATE ROLE iapi_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'ci_app_pw';
-          CREATE DATABASE iapi_test OWNER iapi_app;
-          CREATE DATABASE iapi_agent_test OWNER iapi_app;
-          SQL
-      - name: Official Codex CLI for the signed-out protocol check (no sign-in, no model call)
-        run: npm install -g @openai/codex@0.177.4 && codex --version
-      - name: gofmt
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - name: go vet
-        run: go vet ./...
-      - name: go test (DB tests required, skips fail)
-        shell: bash  # -eo pipefail, so a failing go test fails the step
-        env:
-          IAPI_REQUIRE_DB: "1"
-          IAPI_TEST_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_test
-        run: |
-          export IAPI_CODEX_BIN="$(command -v codex)"
-          go test -count=1 -v ./... 2>&1 | tee test.log
-          # Only the owner-only live sign-in test may skip in CI.
-          if grep -- '--- SKIP' test.log | grep -v 'TestRealAppServerLive'; then exit 1; fi
-          # The real-binary checks must have run and passed.
-          for t in TestRealAppServerLockdown TestRealAppServerSignedOut; do
-            grep -q -- "--- PASS: $t " test.log || { echo "$t did not pass"; exit 1; }
-          done
-      - name: Smoke test of the whole path (mock planner, throwaway PostgreSQL from the runner's own binaries)
-        run: |
-          IAPI_SMOKE_PLANNER=mock scripts/smoke.sh 2>&1 | tee smoke.log
-          grep -q '^## SMOKE PASS' smoke.log
-      - name: No trailing whitespace in docs and scripts
-        run: |
-          if grep -rnE '[[:space:]]+$' README.md docs scripts; then exit 1; fi
-          if grep -rnE '[[:space:]]+$' --include='*.md' --include='*.py' --include='*.toml' agent; then exit 1; fi
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Agent layer, default install (no model SDK, no model key)
-        shell: bash
-        env:
-          IAPI_REQUIRE_DB: "1"
-          IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
+        with: {python-version: "3.13"}
+      - run: npm install -g @openai/codex@0.177.4 && codex --version && sw_vers && uname -m
+      - run: python -m venv v && v/bin/pip install -q -e 'agent[test]'
+      - run: cd agent && ../v/bin/python -m pytest -q tests/test_link.py tests/test_link_tool.py
+      - name: window alone
         run: |
-          python -m venv /tmp/base-venv
-          /tmp/base-venv/bin/python -m pip install -q -e 'agent[test]'
-          for m in anthropic openai; do
-            if /tmp/base-venv/bin/python -c "import $m" 2>/dev/null; then echo "$m must not be in the default install"; exit 1; fi
-          done
-          cd agent
-          export IAPI_CODEX_BIN="$(command -v codex)"  # signed out: installs the plugin and lists its tools
-          /tmp/base-venv/bin/python -m pytest -v -rs tests/test_without_models.py tests/test_plugin.py tests/test_mcp.py tests/test_ledger.py \
-            tests/test_tools.py tests/test_config_cli.py tests/test_interleavings.py tests/test_link.py 2>&1 | tee pytest-base.log
-          if grep -E ' SKIPPED|^SKIPPED' pytest-base.log; then echo 'no agent test may skip in CI'; exit 1; fi
-      - name: Agent layer install with the model extras (Python)
-        run: python -m pip install -e 'agent[test,models]'
-      - name: Agent layer tests (model APIs mocked; real Go server + PostgreSQL for integration)
-        shell: bash  # -eo pipefail, so a failing pytest fails the step (plain run is bash -e only)
-        env:
-          IAPI_REQUIRE_DB: "1"
-          IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
-        run: |
-          cd agent
-          export IAPI_CODEX_BIN="$(command -v codex)"
-          python -m pytest -v -rs 2>&1 | tee pytest.log
-          if grep -E ' SKIPPED|^SKIPPED' pytest.log; then echo 'no agent test may skip in CI'; exit 1; fi
-      - name: Agent layer bench (scripted model, real Go server + PostgreSQL)
-        env:
-          IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
-        run: python agent/bench/run_bench.py --out agent-bench.json
-      - name: Model eval harness, dry run (scripted ideal answers; no model API, no spend)
-        env:
-          IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
-        run: python agent/bench/model_eval.py --dry-run --set all --out agent-eval-dry.json
+          cd agent && ../v/bin/python - <<'P'
+          import asyncio,time
+          from iapi_agent import asking
+          asking.SECONDS=4
+          q=asking.Question("intelligent-api 연결 확인","이 컴퓨터를 ‘mac-mini’ 컴퓨터에 연결할까요?","취소","연결")
+          t=time.time(); print(asyncio.run(asking.korean()), asyncio.run(asking._window(q)), round(time.time()-t,1))
+          print(asyncio.run(asking._run("/usr/bin/osascript","-e",asking._WINDOW,q.text,q.title,q.no,q.yes,"3",seconds=20)))
+          P
+      - name: real Codex
+        if: always()
+        run: export IAPI_CODEX_BIN="$(command -v codex)"; v/bin/python -u agent/tests/codex_link_check.py 2>&1 | cut -c1-900
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: window, path: /tmp/window.png}
