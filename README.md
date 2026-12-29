@@ -39,12 +39,21 @@ go run ./cmd/intelligent-api    # 127.0.0.1:8787; writes ~/.intelligent-api/admi
 Wait until it prints `listening on http://127.0.0.1:8787`: step 2 reads the
 admin token that the server writes when it starts.
 
-**2. Install the agent layer and make two keys** (terminal 2, in the same
+**2. Install the agent layer and make your owner key** (terminal 2, in the same
 `intelligent-api` folder). No model SDK and no model key are needed.
 
 ```sh
 cd agent && python3 -m venv .venv && . .venv/bin/activate && pip install -e .
-iapi-agent add-user me owner       # prints your key once; only its hash is stored
+iapi-agent add-user me owner
+```
+
+**Save the key it prints now**, for example in your password manager. It
+starts with `iak_`, it is shown once, and you need it each time you approve a
+change. If you lose it, `iapi-agent new-key me` replaces it.
+
+Then make a key for your agent and start the approval server:
+
+```sh
 iapi-agent add-user codex editor   # prints the key for your agent
 command -v iapi-agent              # the full path, for step 3
 iapi-agent serve                   # the approval server on 127.0.0.1:8790; leave it running
@@ -104,7 +113,7 @@ curl -s 127.0.0.1:8787/api/notes
 ```
 
 Or let one command do steps 5 and 6: `iapi-agent approve` asks for your owner
-key, shows each waiting change, and applies one only when you type `yes`.
+key (the `iak_...` key from step 2, not a password), shows each waiting change, and applies one only when you type `yes`.
 
 Ask Codex again later, for example *"add a done flag to notes"*, and the
 proposal is an extension of `notes` (v2), with its own approval id, for you
@@ -121,7 +130,14 @@ computer**.
 
    ```sh
    cd agent && python3 -m venv .venv && . .venv/bin/activate && pip install -e .
-   iapi-agent add-user me owner       # prints your key once: keep it for approving
+   iapi-agent add-user me owner
+   ```
+
+   **Save the key it prints before you go on**, for example in your password
+   manager. This is your owner key: it starts with `iak_`, it is shown once, and
+   point 4 asks for it.
+
+   ```sh
    iapi-agent connect-plugin          # makes the plugin its own key, which cannot approve
    iapi-agent serve                   # leave it running
    ```
@@ -148,8 +164,14 @@ computer**.
    ~/.intelligent-api/bin/iapi-agent approve
    ```
 
-   Approving is never done in the chat, and your owner key does not belong
-   there.
+   It asks for the owner key you saved in point 1. That is not your
+   computer's password or your ChatGPT password. Approving is never done in the
+   chat, and your owner key does not belong there. Lost it? This makes a new
+   one, and the old one stops working at once:
+
+   ```sh
+   ~/.intelligent-api/bin/iapi-agent new-key me
+   ```
 
 If something is not running, the plugin's answer names it (the database, the
 server, the approval server, or a missing connection) and what to do next.

@@ -63,7 +63,6 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
     go = go or GoClient(settings.go_url, settings.admin_token, settings.go_timeout_s, settings.propose_timeout_s)
     if provider is None:
         provider = build_provider(settings)
-    users = users or UserStore.load(settings.users_file)
     metrics, audit = Metrics(), Audit(settings.audit_log)
     ledger = ledger or Ledger(settings.ledger_path, scope=settings.go_url)
     limiter = RateLimiter(settings.rate_limit_per_minute, clock=clock)
@@ -71,7 +70,9 @@ def create_app(settings: Settings, *, provider: Provider | None = None, go: GoCl
     app.state.metrics, app.state.audit, app.state.ledger, app.state.runner = metrics, audit, ledger, runner
 
     def current_user(request: Request, authorization: Annotated[str | None, Header()] = None) -> User:
-        u = users.authenticate(authorization)
+        # Read on every request, like the MCP server: a new key works, and a replaced or removed
+        # one stops working, without a restart.
+        u = (users or UserStore.load(settings.users_file)).authenticate(authorization)
         if u is None:
             metrics.inc("blocked_unauthorized")
             metrics.inc("blocked:missing_or_bad_key")

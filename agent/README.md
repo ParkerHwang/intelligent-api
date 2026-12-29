@@ -45,7 +45,7 @@ README); the agent reads the same admin token (`IAPI_ADMIN_TOKEN` or
 
 ```sh
 cd agent && python -m pip install -e .
-iapi-agent add-user me owner         # prints a key once; stores only its hash: copy it
+iapi-agent add-user me owner         # prints your owner key once: save it now, `approve` asks for it
 iapi-agent add-user codex editor     # a key for your agent
 iapi-agent serve                     # the approval server on 127.0.0.1:8790
 ```
@@ -233,7 +233,14 @@ skill can explain it.
 `iapi-agent approve [ID]` is the person's side: it asks for the owner key (not
 shown, not stored), lists what is waiting, and applies only after the word
 `yes`, through the same HTTP calls as above. It refuses to run without a
-terminal. Set `IAPI_AGENT_APPROVAL_URL` if you `serve` on another port.
+terminal. Something typed there that is not an `iak_...` key, such as a password
+entered by mistake, is not sent anywhere. Set `IAPI_AGENT_APPROVAL_URL` if you
+`serve` on another port.
+
+**A lost key**: `iapi-agent new-key NAME` gives the same user a new key and the
+old one stops working. The approval server and the tools read the users file on
+every request, so nothing needs a restart. It asks for a `yes` at a terminal. A
+key cannot be shown again, because only its hash is stored.
 
 ## Endpoints
 
@@ -269,7 +276,7 @@ the concurrent-approval search and the model eval (a developer tool) are in
 
 - Keys and roles separate what the *tools* can do. They do not protect against
   a program that runs as you with full access to your files: it could read
-  the admin token in `~/.intelligent-api`. Keep your agent's own sandbox on. The plugin's
+  the admin token in `~/.intelligent-api`, or make itself an owner key. Keep your agent's own sandbox on. The plugin's
   skills tell the agent to stay out of that folder, which is an instruction,
   not a lock.
 - Approvals and the agent's proposal record are in SQLite

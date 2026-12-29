@@ -38,12 +38,19 @@ In the same `intelligent-api` folder:
 ```sh
 cd agent && python3 -m venv .venv && . .venv/bin/activate && pip install -e .
 iapi-agent add-user me owner
+```
+
+Stop here until they say they saved the key it printed, for example in a
+password manager. It is their owner key: it starts with `iak_`, it is shown
+once, and approving asks for it. They must not paste it into this chat.
+Then:
+
+```sh
 iapi-agent connect-plugin
 iapi-agent serve
 ```
 
-`add-user` prints their owner key once. They keep it, for approving changes,
-and must not paste it into this chat. `connect-plugin` makes this plugin its
+`connect-plugin` makes this plugin its
 own key, which cannot approve anything.
 
 ## 3. Back in this app
@@ -62,3 +69,13 @@ eval "$(./scripts/local-postgres.sh | grep ^export)" && go run ./cmd/intelligent
 Window 2, anywhere: `~/.intelligent-api/bin/iapi-agent serve`
 
 Nothing is installed again and the keys stay the same.
+
+## The owner key is lost, or "Owner key" looks like a password prompt
+
+`iapi-agent approve` asks for the `iak_...` key from step 2, not for the
+computer's or ChatGPT's password. If they do not have it, they make a new one
+and save it. The old one stops working, and nothing needs a restart:
+
+```sh
+~/.intelligent-api/bin/iapi-agent new-key me
+```

@@ -17,13 +17,12 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from .approvals import Ledger
-from .auth import Role, User, UserStore, add_user, remove_user
+from .auth import Role, User, UserStore, add_user, remove_user, write_private
 from .config import Settings, approval_url, default_token_file, require_loopback_url
 from .goclient import GoClient
 
@@ -71,25 +70,17 @@ def _read(path: Path) -> dict | None:
     return d if ok else None
 
 
+def command() -> str:
+    """How to start this program from any terminal: the link if connect-plugin made it."""
+    return "~/.intelligent-api/bin/iapi-agent" if program_link().is_symlink() else "iapi-agent"
+
+
 def saved_env() -> dict[str, str]:
     saved = _read(connection_file())
     return saved["env"] if saved else {}
 
 
-def _write_private(path: Path, text: str) -> None:
-    """Replaces the file in one step, never readable by others, also if it was before."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")  # mkstemp makes it 0600
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-
-
-def _users_file(env: dict[str, str]) -> Path:
+def users_file(env: dict[str, str]) -> Path:
     return Path(env.get("IAPI_AGENT_USERS_FILE") or Path.home() / ".intelligent-api" / "agent-users.json")
 
 
@@ -114,7 +105,7 @@ def connect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
         return 2
     saved |= {k: str(Path(env[k]).expanduser().absolute()) for k in SAVED_PATHS if env.get(k)}
 
-    users = _users_file(saved)
+    users = users_file(saved)
     store, old = UserStore.load(users), _read(file)
     mine = store.named(PLUGIN_USER)
     if mine is not None and mine.role is Role.owner:
@@ -137,7 +128,7 @@ def connect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
     tmp.unlink(missing_ok=True)
     tmp.symlink_to(program)
     os.replace(tmp, link)
-    _write_private(file, json.dumps({"format": FORMAT, "key": key, "env": saved}, indent=2) + "\n")
+    write_private(file, json.dumps({"format": FORMAT, "key": key, "env": saved}, indent=2) + "\n")
     say(f"connected: {link} -> {program}")
     say(f"the plugin's key and settings are in {file} (only you can read it)")
 
@@ -147,15 +138,15 @@ def connect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
             "Go server without IAPI_ADMIN_TOKEN.")
     if not token_file.exists():
         say(f"next: start the Go server once; it writes {token_file}, which the plugin needs")
-    if not UserStore.load(users).has_role(Role.owner):
-        say("next: make your own key, to approve changes with: iapi-agent add-user me owner")
+    if not UserStore.load(users).names(Role.owner):
+        say("next: make your own key, to approve changes with, and save it: iapi-agent add-user me owner")
     return 0
 
 
 def disconnect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
     link, file = program_link(), connection_file()
     old = _read(file)
-    users = _users_file(old["env"] if old else env)
+    users = users_file(old["env"] if old else env)
     gone = remove_user(users, PLUGIN_USER)
     file.unlink(missing_ok=True)
     if link.is_symlink():
@@ -179,7 +170,7 @@ class SavedBackend:
         if saved is None:
             return SetupProblem("not_connected", "this computer's intelligent-api is not connected to the plugin yet", again)
         env = saved["env"]
-        user = UserStore.load(_users_file(env)).authenticate(f"Bearer {saved['key']}")
+        user = UserStore.load(users_file(env)).authenticate(f"Bearer {saved['key']}")
         if user is None:
             return SetupProblem("key_not_valid", "the plugin's saved key is no longer valid", again)
         if user.role is Role.owner:

@@ -27,7 +27,10 @@ instead. Do not build a replacement backend and do not say an API was made.
    id. If it says `noop` or `blocked`, do not; tell the person why.
 5. Tell the person, in their language: the API name and fields, that it is
    waiting for their approval and nothing has changed yet, and the command
-   from `how_the_person_approves` in the result, in a code block.
+   from `how_the_person_approves` in the result, in a code block. Say that it
+   asks for their owner key: the one starting with `iak_` that `iapi-agent
+   add-user` showed them once, not a password. If they lost it, they run
+   `~/.intelligent-api/bin/iapi-agent new-key me` (their own owner name) themselves.
 
 When they say they approved it, call `get_contract` to check before you say
 it is live. The API is then at `http://127.0.0.1:8787/api/<name>` (GET lists,
@@ -35,7 +38,8 @@ POST adds a row), unless they run the server on another address.
 
 ## Rules
 
-- Approving is the person's step. Never run `iapi-agent approve`, never ask
+- Approving is the person's step. Never run `iapi-agent approve`, `add-user` or
+  `new-key`, never ask
   for the owner key, never call the approval server or the server's `/v1`
   API yourself, and never read files in `~/.intelligent-api`.
 - When a tool answers with an `error` and a `next_step`, tell the person that

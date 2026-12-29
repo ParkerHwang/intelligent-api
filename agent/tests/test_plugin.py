@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from conftest import ADMIN_TOKEN, auth
+from conftest import ADMIN_TOKEN
 from fastapi.testclient import TestClient
 from mcp import Client, StdioServerParameters
 from test_tools import NOTES
@@ -20,7 +21,7 @@ from iapi_agent.app import create_app
 from iapi_agent.approvals import Ledger
 from iapi_agent.approve_cli import approve, describe
 from iapi_agent.audit import Audit
-from iapi_agent.auth import Role, UserStore, add_user, remove_user
+from iapi_agent.auth import Role, UserStore, add_user, hash_key, remove_user
 from iapi_agent.connection import PLUGIN_USER, Backend, SavedBackend, SetupProblem, connect, disconnect
 from iapi_agent.goclient import GoClient, GoError
 from iapi_agent.mcp_server import build, build_server
@@ -80,7 +81,7 @@ def test_the_package_points_only_at_files_inside_itself():
     # Codex 0.176+ offers a skill by name alone, so the name has to say what it is for.
     assert {s.name for s in (PLUGIN / "skills").iterdir()} == {"make-or-extend-backend-api", "setup"}
     for f in PLUGIN.rglob("*"):
-        assert not f.is_symlink() and (f.is_dir() or "iak_" not in f.read_text())
+        assert not f.is_symlink() and (f.is_dir() or not re.search(r"iak_[\w-]{20,}", f.read_text()))  # no real key
 
 
 def test_the_first_lines_of_the_server_instructions_say_what_the_tools_are_for():
@@ -93,6 +94,7 @@ def test_the_setup_skill_and_the_readme_give_the_same_commands():
     skill, readme = (PLUGIN / "skills/setup/SKILL.md").read_text(), (REPO / "README.md").read_text()
     for line in ("eval \"$(./scripts/local-postgres.sh | grep ^export)\"", "go run ./cmd/intelligent-api",
                  "iapi-agent add-user me owner", "iapi-agent connect-plugin", "~/.intelligent-api/bin/iapi-agent serve",
+                 "~/.intelligent-api/bin/iapi-agent new-key me",
                  "Start it again after a restart"):
         assert line in skill and line in readme, line
 
@@ -251,15 +253,20 @@ def test_a_stopped_database_is_named_as_such(go_client, monkeypatch):
 
 # --- iapi-agent approve ------------------------------------------------------
 
+OWNER_KEY, EDITOR_KEY = "iak_owner-key", "iak_editor-key"
+
+
 class Person:
     """Answers the prompts, and keeps what was printed."""
 
-    def __init__(self, http, *answers, key="key-owner"):
-        self.lines, self.answers, self.http, self.key = [], list(answers), http, key
+    def __init__(self, http, *answers, key=OWNER_KEY):
+        self.lines, self.answers, self.http = [], list(answers), http
+        self.keys = [key] if isinstance(key, str) else list(key)
 
-    def run(self, wanted=None):
-        return approve("http://127.0.0.1:8790", "http://127.0.0.1:8787", wanted, say=self.lines.append,
-                       ask=lambda q: self.answers.pop(0), ask_key=lambda q: self.key, http=self.http, interactive=True)
+    def run(self, wanted=None, owners=("me",)):
+        return approve("http://127.0.0.1:8790", "http://127.0.0.1:8787", wanted, owners=list(owners), program="/p/iapi-agent",
+                       say=self.lines.append, ask=lambda q: self.answers.pop(0), ask_key=lambda q: self.keys.pop(0),
+                       http=self.http, interactive=True)
 
     @property
     def text(self):
@@ -267,11 +274,13 @@ class Person:
 
 
 @pytest.fixture
-def desk(settings, go_client, users):
+def desk(settings, go_client):
     """The approval server, and a way to put a change in its list."""
     from conftest import EDITOR
     from iapi_agent.tools import ToolExecutor
     ledger = Ledger()
+    users = UserStore([{"name": "me", "role": "owner", "key_sha256": hash_key(OWNER_KEY)},
+                       {"name": "editor", "role": "editor", "key_sha256": hash_key(EDITOR_KEY)}])
     ex = ToolExecutor(go_client, EDITOR, ledger, Metrics(), "t")
 
     def wait_for(args, summary="notes"):
@@ -313,13 +322,63 @@ def test_approve_with_several_waiting_asks_which(desk, fake_go):
 def test_approve_needs_an_owner_key_and_a_terminal(desk, fake_go):
     http, wait_for = desk
     wait_for(NOTES)
-    p = Person(http, key="wrong")
-    assert p.run() == 1 and "not known" in p.text
-    p = Person(http, "yes", key="key-editor")  # sees its own request, cannot approve it
+    p = Person(http, "yes", key=EDITOR_KEY)  # sees its own request, cannot approve it
     assert p.run() == 1 and "may not approve" in p.text and fake_go.contracts == {}
     lines = []
     assert approve("http://127.0.0.1:8790", "", say=lines.append, http=http, interactive=False) == 2
-    assert fake_go.contracts == {} and http.get("/agent/approvals", headers=auth("owner")).json()[0]["status"] == "pending"
+    assert fake_go.contracts == {} and http.get("/agent/approvals", headers={"Authorization": f"Bearer {OWNER_KEY}"}).json()[0]["status"] == "pending"
+
+
+def test_a_password_typed_as_the_owner_key_is_explained_and_never_sent(desk, fake_go):
+    http, wait_for = desk
+    wait_for(NOTES)
+    sent = []
+    http.event_hooks["request"].append(lambda r: sent.append(r.headers.get("authorization")))
+    # Before anything is typed, the prompt says which key it means and which passwords it does not.
+    p = Person(http, key=["my-mac-password", "iak_mistyped", ""])
+    assert p.run() == 1 and fake_go.contracts == {}
+    assert "iapi-agent add-user" in p.lines[0] and "iak_" in p.lines[0] and "not your computer's password" in p.lines[1]
+    assert "was not sent" in p.text and "does not know that key" in p.text
+    assert "/p/iapi-agent new-key me" in p.text and "still waiting" in p.lines[-1]
+    assert sent == [None, "Bearer iak_mistyped"]  # the health check, then the one real try
+    assert "my-mac-password" not in p.text
+    # A second try with the right key goes on as usual.
+    assert Person(http, "yes", key=["my-mac-password", OWNER_KEY]).run() == 0 and "notes" in fake_go.contracts
+    p = Person(http, key="")
+    assert p.run(owners=[]) == 1 and "add-user me owner" in p.text
+    p = Person(http, key=["a", "b", "c", "d"])
+    assert p.run() == 1 and p.keys == ["d"]  # three tries
+
+
+def test_a_lost_owner_key_is_replaced_without_a_restart(home, monkeypatch, capsys, go_client):
+    from iapi_agent.config import Settings
+    lost = add_user(users_file(home), "me", Role.owner)
+    connect({}, lambda s: None)
+    token(home)
+    plugin_key = saved(home)["key"]
+    http = TestClient(create_app(Settings.from_env({}), go=go_client))  # already running
+
+    def status(key):
+        return http.get("/agent/approvals", headers={"Authorization": f"Bearer {key}"}).status_code
+    assert status(lost) == 200
+    typed = ["", "yes"]
+    monkeypatch.setattr("builtins.input", lambda q: typed.pop(0))
+    before = users_file(home).read_text()
+    assert cli.main(["new-key", "me"]) == 2  # no terminal, as when an agent runs it
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    assert cli.main(["new-key", "me"]) == 0 and users_file(home).read_text() == before  # Enter leaves it
+    capsys.readouterr()
+    assert cli.main(["new-key", "me"]) == 0
+    out = capsys.readouterr().out
+    new = out.split("keep it private): ")[1].strip()
+    assert "Save the key below now" in out and "~/.intelligent-api/bin/iapi-agent new-key me" in out
+    assert (status(lost), status(new)) == (401, 200)
+    assert UserStore.load(users_file(home)).named("me").role is Role.owner
+    assert stat.S_IMODE(users_file(home).stat().st_mode) == 0o600
+    # Not for the plugin's own key, and not for a name that does not exist.
+    assert cli.main(["new-key", PLUGIN_USER]) == 2 and cli.main(["new-key", "nobody"]) == 2
+    assert "connect-plugin" in capsys.readouterr().err
+    assert UserStore.load(users_file(home)).authenticate(f"Bearer {plugin_key}")
 
 
 def test_approve_says_when_the_approval_server_is_not_running(capsys):
@@ -337,7 +396,7 @@ def test_text_from_an_agent_cannot_drive_the_terminal():
 
 def test_approve_uses_the_saved_addresses_in_a_plain_terminal(home, monkeypatch):
     seen = []
-    monkeypatch.setattr("iapi_agent.approve_cli.approve", lambda *a: seen.append(a) or 0)
+    monkeypatch.setattr("iapi_agent.approve_cli.approve", lambda *a, **kw: seen.append(a) or 0)
     assert cli.main(["approve"]) == 0
     connect({"IAPI_URL": "http://127.0.0.1:9001", "IAPI_AGENT_APPROVAL_URL": "http://127.0.0.1:9002"}, lambda s: None)
     assert cli.main(["approve", "3"]) == 0

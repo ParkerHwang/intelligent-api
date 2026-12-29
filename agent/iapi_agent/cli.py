@@ -1,4 +1,4 @@
-"""iapi-agent serve | mcp | approve [ID] | add-user NAME ROLE | connect-plugin | disconnect-plugin"""
+"""iapi-agent serve | mcp | approve [ID] | add-user NAME ROLE | new-key NAME | connect-plugin | disconnect-plugin"""
 
 from __future__ import annotations
 
@@ -9,6 +9,37 @@ from pathlib import Path
 
 from .auth import Role, add_user
 from .config import LOOPBACK_HOSTS, Settings, provider_setup_problem
+
+
+def _show_key(name: str, role: Role, key: str) -> None:
+    from .connection import command
+    if role is Role.owner:
+        print("Save the key below now, for example in your password manager: `iapi-agent approve` asks for it, "
+              "and it is not shown again.")
+    print(f"If you lose it: {command()} new-key {name}")
+    print(f"key (shown once, keep it private): {key}")
+
+
+def new_key_for(name: str) -> int:
+    from .auth import UserStore, replace_key
+    from .connection import PLUGIN_USER, saved_env, users_file
+    path = users_file({**saved_env(), **os.environ})
+    if name == PLUGIN_USER:
+        print("the plugin's key is not shown to anyone; `iapi-agent connect-plugin` replaces it if it is lost",
+              file=sys.stderr)
+        return 2
+    if UserStore.load(path).named(name) is None:
+        print(f"there is no user {name!r} in {path}", file=sys.stderr)
+        return 2
+    if not sys.stdin.isatty():
+        print("new-key is for a person at a terminal; nothing was changed", file=sys.stderr)
+        return 2
+    if input(f"Replace the key of {name}? The old key stops working at once. Type yes: ").strip().lower() != "yes":
+        print("nothing was changed")
+        return 0
+    key, role = replace_key(path, name)
+    _show_key(name, role, key)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,21 +59,25 @@ def main(argv: list[str] | None = None) -> int:
     au.add_argument("name")
     au.add_argument("role", choices=[r.value for r in Role])
     au.add_argument("--users-file", type=Path)
+    nk = sub.add_parser("new-key", help="replace a lost key: same user and role, the old key stops working")
+    nk.add_argument("name")
     a = ap.parse_args(argv)
 
     if a.cmd == "add-user":
-        # The same file `serve` reads: --users-file, else IAPI_AGENT_USERS_FILE, else the default.
-        env = os.environ.get("IAPI_AGENT_USERS_FILE")
-        path = a.users_file or (Path(env) if env else
-                                Settings.__dataclass_fields__["users_file"].default_factory())  # type: ignore[misc]
+        # --users-file, else IAPI_AGENT_USERS_FILE, else the file connect-plugin saved, else the default.
+        from .connection import saved_env, users_file
+        path = a.users_file or users_file({**saved_env(), **os.environ})
         try:
             key = add_user(path, a.name, Role(a.role))
         except ValueError as e:
             print(f"{e} in {path}. If you lost its key, add a user with another name.", file=sys.stderr)
             return 2
         print(f"added {a.name} ({a.role}) to {path}")
-        print(f"key (shown once, keep it private): {key}")
+        _show_key(a.name, Role(a.role), key)
         return 0
+
+    if a.cmd == "new-key":
+        return new_key_for(a.name)
 
     if a.cmd == "mcp":
         from .mcp_server import main as mcp_main
@@ -57,9 +92,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "approve":
         from .approve_cli import approve
         from .config import approval_url, require_loopback_url
-        from .connection import saved_env
+        from .auth import UserStore
+        from .connection import command, saved_env, users_file
         env = {**saved_env(), **os.environ}  # a plain terminal may not have the settings connect-plugin saved
-        return approve(approval_url(env), require_loopback_url(env.get("IAPI_URL") or "http://127.0.0.1:8787"), a.id)
+        return approve(approval_url(env), require_loopback_url(env.get("IAPI_URL") or "http://127.0.0.1:8787"), a.id,
+                       owners=UserStore.load(users_file(env)).names(Role.owner), program=command())
 
     if a.host not in LOOPBACK_HOSTS:
         print("refusing to listen on a non-loopback address", file=sys.stderr)
