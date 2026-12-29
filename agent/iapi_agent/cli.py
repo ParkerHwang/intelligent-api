@@ -1,4 +1,5 @@
-"""iapi-agent serve | mcp | approve [ID] | add-user NAME ROLE | new-key NAME | connect-plugin | disconnect-plugin"""
+"""iapi-agent serve | mcp | approve [ID] | add-user NAME ROLE | new-key NAME | connect-plugin | disconnect-plugin
+share | unshare [NAME] (on the computer with the server) | link CODE | unlink (on the other one)"""
 
 from __future__ import annotations
 
@@ -42,6 +43,29 @@ def new_key_for(name: str) -> int:
     return 0
 
 
+def _link_command(a: argparse.Namespace) -> int:
+    import asyncio
+
+    from . import link
+    env = dict(os.environ)
+    try:
+        if a.cmd == "unshare":
+            return link.unshare(a.name)
+        if a.cmd == "share":
+            return asyncio.run(link.share(env, name=a.name, want_code=a.new_code, minutes=a.minutes,
+                                          same_network=a.same_network))
+        if a.cmd == "unlink":
+            return asyncio.run(link.unlink())
+        if a.code and not sys.stdin.isatty():  # like new-key and approve; a chat has link_computer, which asks
+            print("link CODE is for a person at a terminal; nothing was changed. In a chat, paste the code there.",
+                  file=sys.stderr)
+            return 2
+        return asyncio.run(link.link(a.code, name=a.name) if a.code else link.check())
+    except link.LinkError as e:
+        print(e, file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="iapi-agent")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -61,6 +85,17 @@ def main(argv: list[str] | None = None) -> int:
     au.add_argument("--users-file", type=Path)
     nk = sub.add_parser("new-key", help="replace a lost key: same user and role, the old key stops working")
     nk.add_argument("name")
+    sh = sub.add_parser("share", help="let another of your computers use this computer's server; leave it running")
+    sh.add_argument("--new-code", action="store_true", help="also print a code for one more computer")
+    sh.add_argument("--name", help="what the other computer calls this one (default: this computer's name)")
+    sh.add_argument("--same-network", action="store_true", help="also make a code when no relay answers")
+    sh.add_argument("--minutes", type=float, help="stop by itself after this long")
+    us = sub.add_parser("unshare", help="list the linked computers, or remove one")
+    us.add_argument("name", nargs="?")
+    li = sub.add_parser("link", help="make the plugin here use the server of the computer that gave the code")
+    li.add_argument("code", nargs="?", help="from `iapi-agent share`; without it, check the link there is")
+    li.add_argument("--name", help="what the other computer calls this one (default: this computer's name)")
+    sub.add_parser("unlink", help="make the plugin here use this computer's own server again")
     a = ap.parse_args(argv)
 
     if a.cmd == "add-user":
@@ -75,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"added {a.name} ({a.role}) to {path}")
         _show_key(a.name, Role(a.role), key)
         return 0
+
+    if a.cmd in ("share", "unshare", "link", "unlink"):
+        return _link_command(a)
 
     if a.cmd == "new-key":
         return new_key_for(a.name)

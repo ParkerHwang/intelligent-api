@@ -12,9 +12,11 @@ real model is called.
 | `go test ./...` with `IAPI_REQUIRE_DB=1` | contract policy, planners, engine (transactions, snapshots, restore, locks, content hash), HTTP handlers; real PostgreSQL 16 | 35 tests; only the owner's live sign-in test may skip |
 | Real Codex app-server, signed out | protocol, sign-in check, tool lockdown against the official Codex 0.177.4 binary | 2 of the Go tests above |
 | `scripts/smoke.sh` with the mock planner | the whole server path in a throwaway PostgreSQL: create, extend, restore | must end with `SMOKE PASS` |
-| Agent layer, default install | a fresh venv with `pip install -e 'agent[test]'`; `anthropic` and `openai` must not be importable; `iapi-agent mcp` as a stdio subprocess proposes, then the owner approves, against the real Go server | 79 tests that need no model SDK |
-| Agent layer, with the model extras | `pip install -e 'agent[test,models]'`; every agent test, including the model loop and the real Go server | 198 tests, none may skip |
+| Agent layer, default install | a fresh venv with `pip install -e 'agent[test]'`; `anthropic` and `openai` must not be importable; `iapi-agent mcp` as a stdio subprocess proposes, then the owner approves, against the real Go server | 126 tests that need no model SDK |
+| Agent layer, with the model extras | `pip install -e 'agent[test,models]'`; every agent test, including the model loop and the real Go server | 245 tests, none may skip |
 | Plugin | both agent-layer rows above include it: the package's files, `connect-plugin`, each setup problem and its next step, `iapi-agent approve`, an installed copy started with only a home folder against the real Go server, and the official Codex 0.177.4 binary (signed out) installing it and listing its tools | 26 tests |
+| Two computers | `agent/tests/test_link.py`, in both agent-layer rows: real iroh connections on loopback without a relay. The code (once, ten minutes, five guesses), a linked computer as an editor only, a computer that is not linked, a wrong key at the right address, removal, a lost answer, malformed requests, no code when no relay answers | 20 tests |
+| Linking from a chat | `agent/tests/test_link_tool.py`, in both agent-layer rows: `link_computer` over a real MCP client, in both forms of the protocol, and a real iroh link. Without the person's yes nothing goes out or changes, an empty yes is no, a yes counts once and only for the code that was shown, no repeated asking after a no, a miscopied or used code, what each answer of the Mac's window means (the window itself is not opened here), the language it tells the chat to use | 27 tests |
 | Agent bench | scenarios against the real Go server and PostgreSQL, scripted model | 61 checks |
 | Model eval, dry run | the eval harness with scripted reference answers (checks the harness, not a model) | 40/40 |
 
@@ -33,6 +35,30 @@ python -m pytest -q                                     # unit tests: FakeGo + s
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test python -m pytest -q
 IAPI_AGENT_IT_DATABASE_URL=postgres://iapi_app@127.0.0.1:55432/iapi_test python bench/run_bench.py --out bench.json
 ```
+
+Linking two computers, through a relay and with every UDP packet dropped, is not
+in CI. It was run by hand on Linux: `scripts/link-trial.sh` as one user, the
+plugin's launcher with another home folder, and iroh's own relay server
+(`iroh-relay` 1.7.0) on loopback, named in `IAPI_LINK_RELAY`. The tools listed,
+proposed and asked for a memo API; a second run of the script connected again
+without a new code.
+
+`link_computer` was also run by hand on Linux in the real Codex 0.177.4 app-server,
+with a scripted model in place of a real one, once for each permission: ask for
+approval, approve for me, full access, and full access in an app that says it can
+show forms. The table in [agent/README.md](../agent/README.md#two-computers) is
+what happened. The same check ran once on a GitHub macOS 15 runner (Apple
+silicon), where the window opened and its buttons were pressed by a script, over
+iroh's public relays: Link linked, Cancel did not, and a window nobody answered
+closed after two minutes without a link.
+
+On 29 December 2026 it worked once in the ChatGPT Mac app (Codex mode, full
+access, a real model): the owner pasted the line in a new chat and pressed the
+button in the window, the chat said it was linked 29 seconds after the line was
+sent, and a memo API asked for next was waiting for approval on the other
+computer. That chat answered the English line in English on a Korean speaker's
+computer. The tool now names the language of a Mac set to Korean; that has not
+been tried with a real model yet.
 
 Bench results and the agent layer's design: [agent-layer.md](agent-layer.md).
 Signed-in runs of the server-side Codex planner: [app-server-planner.md](app-server-planner.md)

@@ -90,13 +90,38 @@ def _program() -> Path | None:
     return p if p.is_file() and os.access(p, os.X_OK) else None
 
 
-def connect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
-    program, link, file = _program(), program_link(), connection_file()
-    if program is None:
-        say(f"no iapi-agent program next to {sys.executable}: install it first (pip install -e . in agent/)")
-        return 2
+def program_problem() -> str | None:
+    """Why the fixed link to this program cannot be made, or None."""
+    if _program() is None:
+        return f"no iapi-agent program next to {sys.executable}: install it first (pip install -e . in agent/)"
+    link = program_link()
     if link.exists() and not link.is_symlink():
-        say(f"{link} exists and is not a link made by this command; move it away first. Nothing was changed.")
+        return f"{link} exists and is not a link made by this command; move it away first"
+    return None
+
+
+def make_program_link() -> tuple[Path, Path]:
+    """Call program_problem() first."""
+    link, program = program_link(), _program()
+    assert program is not None
+    link.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = link.with_name(link.name + ".new")
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(program)
+    os.replace(tmp, link)
+    return link, program
+
+
+def link_file() -> Path:
+    """Exists when the plugin here uses the intelligent-api on another computer (link.py)."""
+    return Path.home() / ".intelligent-api" / "link.json"
+
+
+def connect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
+    file = connection_file()
+    problem = program_problem()
+    if problem:
+        say(f"{problem}. Nothing was changed.")
         return 2
     try:
         saved = {k: require_loopback_url(env[k]) for k in SAVED_URLS if env.get(k)}
@@ -123,11 +148,7 @@ def connect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
     else:
         say(f"kept the key of the agent user {PLUGIN_USER!r} ({mine.role.value})")  # type: ignore[union-attr]
 
-    link.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = link.with_name(link.name + ".new")
-    tmp.unlink(missing_ok=True)
-    tmp.symlink_to(program)
-    os.replace(tmp, link)
+    link, program = make_program_link()
     write_private(file, json.dumps({"format": FORMAT, "key": key, "env": saved}, indent=2) + "\n")
     say(f"connected: {link} -> {program}")
     say(f"the plugin's key and settings are in {file} (only you can read it)")
@@ -140,6 +161,8 @@ def connect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
         say(f"next: start the Go server once; it writes {token_file}, which the plugin needs")
     if not UserStore.load(users).names(Role.owner):
         say("next: make your own key, to approve changes with, and save it: iapi-agent add-user me owner")
+    if link_file().exists():
+        say("note: the plugin still uses the other computer you linked; `iapi-agent unlink` makes it use this one")
     return 0
 
 
@@ -149,33 +172,22 @@ def disconnect(env: dict[str, str], say: Callable[[str], None] = print) -> int:
     users = users_file(old["env"] if old else env)
     gone = remove_user(users, PLUGIN_USER)
     file.unlink(missing_ok=True)
-    if link.is_symlink():
+    if link.is_symlink() and not link_file().exists():  # a linked plugin still starts through it
         link.unlink()
     say(f"disconnected: the plugin's key {'no longer works' if gone else 'was already gone'}. "
         "Your APIs, data and approval records were not touched.")
     return 0
 
 
-class SavedBackend:
-    """Reads the saved connection on every call, so what a person fixes (connects, starts the
-    server, removes the key) counts from the next call, without restarting the app."""
+class LocalServer:
+    """The Go server and the approval record on this computer, opened from settings that may change
+    between calls. Makes new clients only when the settings did change."""
 
-    def __init__(self, path: Path | None = None):
-        self._path = path or connection_file()
+    def __init__(self) -> None:
         self._made: tuple[tuple, GoClient, Ledger] | None = None
 
-    def __call__(self) -> Backend | SetupProblem:
-        saved = _read(self._path)
-        again = f"Run this once in Terminal, in the agent folder with its Python environment on: {CONNECT}"
-        if saved is None:
-            return SetupProblem("not_connected", "this computer's intelligent-api is not connected to the plugin yet", again)
-        env = saved["env"]
-        user = UserStore.load(users_file(env)).authenticate(f"Bearer {saved['key']}")
-        if user is None:
-            return SetupProblem("key_not_valid", "the plugin's saved key is no longer valid", again)
-        if user.role is Role.owner:
-            return SetupProblem("owner_key_refused", "the plugin's saved key is an owner's key, which it must not hold",
-                                f"Give the user {user.name!r} the editor role in the agent users file.")
+    def backend(self, env: dict[str, str], user: User, again: str) -> Backend | SetupProblem:
+        """`again`: what the person does about a setting that is not usable."""
         try:
             s = Settings.from_env(env)
         except (SystemExit, PermissionError):  # no admin token file that this user can read
@@ -191,6 +203,29 @@ class SavedBackend:
                 return SetupProblem("old_record_file", "the approval record file cannot be used", str(e))
             self._made = (want, GoClient(s.go_url, s.admin_token, s.go_timeout_s, s.propose_timeout_s), ledger)
         return Backend(self._made[1], user, self._made[2], approval_url(env))
+
+
+class SavedBackend:
+    """Reads the saved connection on every call, so what a person fixes (connects, starts the
+    server, removes the key) counts from the next call, without restarting the app."""
+
+    def __init__(self, path: Path | None = None):
+        self._path = path or connection_file()
+        self._server = LocalServer()
+
+    def __call__(self) -> Backend | SetupProblem:
+        saved = _read(self._path)
+        again = f"Run this once in Terminal, in the agent folder with its Python environment on: {CONNECT}"
+        if saved is None:
+            return SetupProblem("not_connected", "this computer's intelligent-api is not connected to the plugin yet", again)
+        env = saved["env"]
+        user = UserStore.load(users_file(env)).authenticate(f"Bearer {saved['key']}")
+        if user is None:
+            return SetupProblem("key_not_valid", "the plugin's saved key is no longer valid", again)
+        if user.role is Role.owner:
+            return SetupProblem("owner_key_refused", "the plugin's saved key is an owner's key, which it must not hold",
+                                f"Give the user {user.name!r} the editor role in the agent users file.")
+        return self._server.backend(env, user, again)
 
     def audit_log(self) -> Path | None:
         saved = _read(self._path)

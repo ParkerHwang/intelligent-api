@@ -10,6 +10,8 @@ dependencies = [
   "httpx>=0.29,<1",
   "pydantic>=2.14,<3",
   "mcp>=2.4,<3",
+  # Links two computers (link.py). One wheel, no compiler; only for the platforms that have one.
+  "iroh>=2.0,<3; (sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64'))",
 ]
 
 [project.optional-dependencies]

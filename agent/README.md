@@ -126,6 +126,7 @@ model API key is set),
 | The Go admin token stays in the Go client. Tests check it never appears in any request body sent to a model | `goclient.py`, tests |
 | Agent keys are stored as SHA-256 only (file mode 0600); the audit log (JSON lines) holds no keys, tokens or message text | `auth.py`, `audit.py` |
 | Loopback only: the Go URL must be loopback, and `serve` refuses a non-loopback address | `config.py`, `cli.py` |
+| Another computer gets in only through `share`, which you start: only computers that used a one-time code, only the four tools, always as an editor | `link.py` |
 
 ## What is real and what is mocked
 
@@ -241,6 +242,94 @@ entered by mistake, is not sent anywhere. Set `IAPI_AGENT_APPROVAL_URL` if you
 old one stops working. The approval server and the tools read the users file on
 every request, so nothing needs a restart. It asks for a `yes` at a terminal. A
 key cannot be shown again, because only its hash is stored.
+
+## Two computers
+
+The server can be on another of your computers (a VM, a Mac mini) while you work
+with your agent on this one. Both need this repo's agent layer installed; the
+other one also runs the Go server and PostgreSQL. No account, no port to open on
+a router, no address to type.
+
+On the computer with the server, and leave it running:
+
+```sh
+iapi-agent share          # prints a code that works once, for ten minutes
+```
+
+On the computer you work on, with the plugin installed, paste the line that
+`share` prints into a chat. The agent calls `link_computer`, and a window asks
+you whether to link. Or in Terminal:
+
+```sh
+iapi-agent link CODE      # the whole iapi1... code
+iapi-agent link           # later: is it still working, and over which path
+```
+
+From then on the plugin's four tools run on the other computer. `iapi-agent
+unlink` makes the plugin use this computer again. On the server's side,
+`iapi-agent unshare` lists the linked computers and `iapi-agent unshare NAME`
+removes one, which counts from its next call. `share --new-code` adds a computer.
+You approve on the computer with the server, as before.
+
+How it works: [iroh](https://iroh.computer) (`link.py`). Each computer makes its
+own key pair. The code carries the server computer's public key and a one-time
+secret, so the first contact already goes to the right computer; it then
+remembers the other one's public key. After that, each dials or accepts by
+public key alone, over QUIC with TLS 1.3, encrypted end to end.
+
+| Question | Answer |
+|---|---|
+| What can a linked computer do? | Call the four tools, as an editor. Approving, reading rows and reaching any other program or port are not in the protocol, and a changed `share.json` cannot make it an owner |
+| What can a computer that is not linked do? | Finish a handshake, if it knows the public key, and try a code: five wrong tries end the code, and it is disconnected after 20 seconds |
+| Who sees what on the way? | When there is no direct path, a relay carries the encrypted traffic. It cannot read it. It sees both IP addresses, when they talk and how much. A code holds no IP address |
+| Whose relay? | By default the public ones of the people who make iroh: free, no account, "development and hobby use only", rate limited, no promise that they are up. `IAPI_LINK_RELAY=https://...` on the server's computer uses only your own ([iroh-relay](https://crates.io/crates/iroh-relay)). iroh's public address lookup is not used, so neither computer publishes where it is |
+| Could a web page or a file make the agent link to someone else's computer? | Not without you. `link_computer` contacts nobody until you say yes, outside the model: see below. An agent with full access to your computer can do what you can do, though, a click included |
+| If the answer is lost? | The same call is sent once more with the same id, and the server gives the answer it already has. If that fails too, the tool says that the call may have run. Nothing is applied either way |
+| Where are the keys? | `~/.intelligent-api/share.json` and `link.json` (0600). Whoever can read `link.json` can act as that computer: remove it with `unshare` |
+
+`error` values on top of the ones above: `other_computer_unreachable`,
+`not_linked`, `answer_lost`, `link_not_usable`; from `link_computer`: `bad_code`,
+`code_not_accepted`, `person_said_no`, `no_answer`, `not_confirmed`, `cannot_ask`,
+`already_asking`.
+
+**Who is asked, and where** (`asking.py`). On a Mac, the tool opens a window of
+the system's own. Elsewhere, or if the window cannot open, it asks through the
+app (an MCP form). Checked with the real Codex 0.177.4 and a scripted model: on
+macOS 15 the window came up with "ask for approval" and with full access, and
+linked only after Link was pressed. On Linux, this is what Codex did with the form:
+
+| Codex's permission | What the person sees | Without their yes |
+|---|---|---|
+| Ask for approval | Codex's own "allow this tool", then the form | not linked |
+| Approve for me | the form; the automatic reviewer does not answer it | not linked |
+| Full access | the form only if the app says that it can show one; else nothing | not linked, and the answer says why |
+
+With full access Codex answers a form without fields by itself, with yes. So the
+form has a field that must come back true.
+
+**What the network must allow:** outgoing connections to port 443 of the relays
+(`*.relay.n0.iroh.link`), as a WebSocket. UDP is not needed; with it, the two
+computers can often connect directly. If no relay answers, `share` says so and
+makes no code (`--same-network` makes one for a computer on the same network;
+that code does hold this computer's IP addresses). A computer that reaches the
+internet only through a proxy cannot `share` or `link` yet: iroh 2.0's Python
+package has no proxy setting and does not use `HTTPS_PROXY` for relays.
+
+**Not yet:** the APIs themselves. `/api/...` answers only on the computer with the
+server, so an app on this one cannot read or save rows through the link.
+
+A coding agent's sandbox may stop `share` ("Operation not permitted"): run it
+yourself in Terminal. `link CODE` refuses to run without a terminal. Codex starts
+a plugin's tools outside that sandbox, so `link_computer` can reach the network.
+
+To try it with nothing to set up on the server's side, `scripts/link-trial.sh`
+runs a throwaway server and `share` in one foreground command.
+
+**This is a preview.** It has run between separate processes on one Linux
+machine, directly and through a relay with all UDP blocked, and once between a
+Linux server on the internet and a Mac, directly. Wheels exist for Apple silicon Macs and for
+Linux on x86-64 and arm64 (glibc 2.28 or newer, or musl); elsewhere everything
+but `share` and `link` works.
 
 ## Endpoints
 
