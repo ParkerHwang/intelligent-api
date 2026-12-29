@@ -10,8 +10,9 @@ import httpx
 class GoError(Exception):
     """The Go server answered with an error status. Its messages are fixed texts."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, code: str | None = None):
         super().__init__(f"{status}: {message}")
+        self.code = code  # a fixed word for errors a caller may act on, e.g. database_unavailable
         self.status = status
         self.message = message
 
@@ -62,7 +63,9 @@ class GoClient:
             body = None
         if r.status_code >= 400:
             msg = body.get("error", "") if isinstance(body, dict) else ""
-            raise GoError(r.status_code, str(msg)[:300] or f"HTTP {r.status_code}")
+            code = body.get("code") if isinstance(body, dict) else None
+            raise GoError(r.status_code, str(msg)[:300] or f"HTTP {r.status_code}",
+                          code if isinstance(code, str) else None)
         return body
 
     def contracts(self, timeout: float | None = None) -> list[dict]:

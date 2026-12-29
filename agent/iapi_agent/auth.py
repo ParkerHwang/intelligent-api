@@ -38,6 +38,12 @@ class UserStore:
         for e in entries:
             self._by_hash[e["key_sha256"]] = User(name=e["name"], role=Role(e["role"]))
 
+    def named(self, name: str) -> User | None:
+        return next((u for u in self._by_hash.values() if u.name == name), None)
+
+    def has_role(self, role: Role) -> bool:
+        return any(u.role is role for u in self._by_hash.values())
+
     @classmethod
     def load(cls, path: Path) -> "UserStore":
         if not path.exists():
@@ -63,7 +69,21 @@ def add_user(path: Path, name: str, role: Role) -> str:
         raise ValueError(f"user {name!r} already exists")
     key = new_key()
     data["users"].append({"name": name, "role": role.value, "key_sha256": hash_key(key)})
+    _save(path, data)
+    return key
+
+
+def remove_user(path: Path, name: str) -> bool:
+    """Removes a user, so its key stops working. False if there was none."""
+    data = json.loads(path.read_text()) if path.exists() else {"users": []}
+    keep = [u for u in data["users"] if u["name"] != name]
+    if len(keep) == len(data["users"]):
+        return False
+    _save(path, {**data, "users": keep})
+    return True
+
+
+def _save(path: Path, data: dict) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
-    return key

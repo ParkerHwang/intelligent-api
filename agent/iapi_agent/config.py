@@ -29,8 +29,14 @@ def read_admin_token(env: dict[str, str] | None = None) -> str:
 def require_loopback_url(url: str) -> str:
     host = urlsplit(url).hostname or ""
     if host not in LOOPBACK_HOSTS:
-        raise ValueError(f"the Go server URL must be loopback (127.0.0.1, ::1, localhost), got host {host!r}")
+        raise ValueError(f"the server URL must be loopback (127.0.0.1, ::1, localhost), got host {host!r}")
     return url.rstrip("/")
+
+
+def approval_url(env: dict[str, str] | None = None) -> str:
+    """Where `iapi-agent serve` listens; set IAPI_AGENT_APPROVAL_URL if you serve on another port."""
+    env = os.environ if env is None else env
+    return require_loopback_url(env.get("IAPI_AGENT_APPROVAL_URL") or "http://127.0.0.1:8790")
 
 
 def provider_setup_problem(env: dict[str, str]) -> tuple[str, str] | None:

@@ -1,4 +1,4 @@
-"""iapi-agent serve | mcp | add-user NAME ROLE"""
+"""iapi-agent serve | mcp | approve [ID] | add-user NAME ROLE | connect-plugin | disconnect-plugin"""
 
 from __future__ import annotations
 
@@ -17,7 +17,13 @@ def main(argv: list[str] | None = None) -> int:
     sv = sub.add_parser("serve", help="run the agent HTTP server (loopback only)")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8790)
-    sub.add_parser("mcp", help="serve the tools over MCP on stdio (key from IAPI_AGENT_KEY)")
+    mp = sub.add_parser("mcp", help="serve the tools over MCP on stdio (key from IAPI_AGENT_KEY)")
+    mp.add_argument("--plugin", action="store_true", help="use the key and settings saved by connect-plugin")
+    apr = sub.add_parser("approve", help="look at a waiting change and apply or reject it (asks for your owner key)")
+    apr.add_argument("id", type=int, nargs="?")
+    sub.add_parser("connect-plugin", help="let the ChatGPT or Codex plugin on this computer use this server "
+                                          "(makes it a key that cannot approve); safe to run again")
+    sub.add_parser("disconnect-plugin", help="revoke the plugin's key and remove its saved connection")
     au = sub.add_parser("add-user", help="add an agent user; prints its key once")
     au.add_argument("name")
     au.add_argument("role", choices=[r.value for r in Role])
@@ -36,7 +42,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "mcp":
         from .mcp_server import main as mcp_main
-        return mcp_main()
+        return mcp_main(plugin=a.plugin)
+
+    if a.cmd == "connect-plugin":
+        from .connection import connect
+        return connect(dict(os.environ))
+    if a.cmd == "disconnect-plugin":
+        from .connection import disconnect
+        return disconnect(dict(os.environ))
+    if a.cmd == "approve":
+        from .approve_cli import approve
+        from .config import approval_url, require_loopback_url
+        from .connection import saved_env
+        env = {**saved_env(), **os.environ}  # a plain terminal may not have the settings connect-plugin saved
+        return approve(approval_url(env), require_loopback_url(env.get("IAPI_URL") or "http://127.0.0.1:8787"), a.id)
 
     if a.host not in LOOPBACK_HOSTS:
         print("refusing to listen on a non-loopback address", file=sys.stderr)
