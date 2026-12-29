@@ -165,6 +165,33 @@ Client config (the usual `mcpServers` shape; adapt to your client):
   "env": {"IAPI_AGENT_KEY": "<the codex key>"}}}}
 ```
 
+For Codex, the same goes in `~/.codex/config.toml` as
+`[mcp_servers.intelligent-api]` (see the top-level README, step 3). In
+`codex exec`, which cannot ask you to allow a tool call, add
+`default_tools_approval_mode = "approve"` to that table so the calls are not
+cancelled. It is scoped to this server and does not approve any API change:
+approving stays the owner's step over HTTP.
+
+What a client sees, so it can decide without guessing:
+
+- **Two steps.** `propose_change` only proposes, and its result says
+  `"in_approval_list": false` with a `next_step`: for `needs_confirmation`,
+  call `request_apply` with that id; for `noop` or `blocked`, do not.
+  `request_apply` adds the proposal to the approval list on this computer
+  (one pending row in the local record), contacts nobody and changes no
+  data; its result says `"in_approval_list": true`.
+- **Tool annotations.** `list_contracts` and `get_contract` are read only.
+  `propose_change` and `request_apply` write only to this server's proposal
+  and approval records: not read only, not destructive, and
+  `request_apply` is idempotent (asking again returns the same approval). No
+  tool reaches anything outside this computer (`openWorldHint` false).
+- **Server instructions** repeat the two steps and say to report a change as
+  waiting for approval only after `request_apply` succeeded.
+
+If `GET /agent/approvals` is empty after an agent says a change is waiting,
+it stopped after `propose_change`; ask it to call `request_apply` with the
+id from that result.
+
 ## Endpoints
 
 | Method and path | Who | What |

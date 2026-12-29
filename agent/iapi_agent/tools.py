@@ -67,34 +67,67 @@ _FIELD_SCHEMA = {
 
 
 @dataclass(frozen=True)
+class Hints:
+    """What is true of a tool, for clients that decide by it (MCP tool annotations)."""
+    title: str
+    read_only: bool
+    destructive: bool
+    idempotent: bool
+    open_world: bool = False  # every tool talks only to this computer's own server and record
+
+
+@dataclass(frozen=True)
 class ToolSpec:
     name: str
     description: str
     schema: dict
     args: type[BaseModel]
     min_role: Role
+    hints: Hints
 
 
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in [
-    ToolSpec("list_contracts", "List every live API contract (resource, version, fields) on the server.",
-             {"type": "object", "properties": {}, "required": [], "additionalProperties": False}, NoArgs, Role.viewer),
-    ToolSpec("get_contract", "Get the live contract of one resource.",
+    ToolSpec("list_contracts", "List every live API contract (resource, version, fields) on the server. Read only.",
+             {"type": "object", "properties": {}, "required": [], "additionalProperties": False}, NoArgs, Role.viewer,
+             Hints("List APIs", read_only=True, destructive=False, idempotent=True)),
+    ToolSpec("get_contract", "Get the live contract of one resource. Read only.",
              {"type": "object", "properties": {"resource": {"type": "string"}}, "required": ["resource"],
-              "additionalProperties": False}, GetContractArgs, Role.viewer),
+              "additionalProperties": False}, GetContractArgs, Role.viewer,
+             Hints("Read one API", read_only=True, destructive=False, idempotent=True)),
     ToolSpec("propose_change",
-             "Ask the server to propose a new API or an extension of an existing one. The server reuses an "
-             "existing resource instead of making a second endpoint, and blocks breaking changes. This only "
-             "PROPOSES: nothing in the database changes.",
+             "Step 1 of 2. Ask the server to propose a new API or an extension of an existing one. The server "
+             "reuses an existing resource instead of making a second endpoint, and blocks breaking changes. This "
+             "only PROPOSES: nothing in the database changes, and the proposal is NOT yet in the owner's approval "
+             "list. When the result has status needs_confirmation and the person asked for this change, step 2 "
+             "is request_apply with the returned id. The result's next_step says what to do.",
              {"type": "object", "properties": {"resource": {"type": "string"},
                                                "fields": {"type": "array", "items": _FIELD_SCHEMA}},
-              "required": ["resource", "fields"], "additionalProperties": False}, ProposeArgs, Role.editor),
+              "required": ["resource", "fields"], "additionalProperties": False}, ProposeArgs, Role.editor,
+             Hints("Propose an API change", read_only=False, destructive=False, idempotent=False)),
     ToolSpec("request_apply",
-             "Ask an owner to approve applying a proposal you (this user) made through the agent, with "
-             "status needs_confirmation. This does NOT apply it; an owner decides.",
+             "Step 2 of 2, the normal next step after propose_change returned needs_confirmation. Adds that "
+             "proposal to the approval list on this computer (one pending entry in the local record). It sends no "
+             "message and contacts nobody, and it changes no API or data. The owner looks at the list and decides "
+             "outside this tool; nothing is applied until they approve. Only for a proposal this user made. "
+             "Calling it again for the same proposal returns the same approval.",
              {"type": "object", "properties": {"proposal_id": {"type": "integer"},
-                                               "summary": {"type": "string", "description": "one line for the owner"}},
-              "required": ["proposal_id", "summary"], "additionalProperties": False}, RequestApplyArgs, Role.editor),
+                                               "summary": {"type": "string",
+                                                           "description": "one line the owner reads in the approval list"}},
+              "required": ["proposal_id", "summary"], "additionalProperties": False}, RequestApplyArgs, Role.editor,
+             Hints("Add to the approval list", read_only=False, destructive=False, idempotent=True)),
 ]}
+
+def next_step_after_propose(p: dict) -> str:
+    """Plain next step for the agent, so it neither stops early nor reports a wait that does not exist."""
+    if p.get("status") == "needs_confirmation":
+        return (f"Not in the approval list yet. If the person asked for this change, call request_apply with "
+                f"proposal_id {p['id']}; that adds it to the owner's approval list on this computer and contacts "
+                "nobody. Until then nothing is waiting for approval.")
+    if p.get("status") == "noop":
+        return "Nothing to apply: the API already has these fields. Do not call request_apply."
+    return ("This proposal cannot be applied (status " + repr(p.get("status")) + "). Do not call request_apply; "
+            "tell the person why, using the reasons above.")
+
 
 _RANK = {Role.viewer: 0, Role.editor: 1, Role.owner: 2}
 
@@ -195,7 +228,10 @@ class ToolExecutor:
         self.ledger.track(Tracked(proposal_id=int(p["id"]), resource=p["resource"], status=p["status"],
                                   created_by=self.user.name, change=change))
         keep = ("id", "resource", "kind", "status", "reused_existing", "from_version", "added", "reasons", "message")
-        return ToolOutcome(True, json.dumps({k: p[k] for k in keep if k in p}, ensure_ascii=False))
+        out = {k: p[k] for k in keep if k in p}
+        out["in_approval_list"] = False
+        out["next_step"] = next_step_after_propose(p)
+        return ToolOutcome(True, json.dumps(out, ensure_ascii=False))
 
     def _request_apply(self, a: RequestApplyArgs) -> ToolOutcome:
         appr, created, refusal = self.ledger.request(a.proposal_id, self.user.name, a.summary, self.task_id)
@@ -206,6 +242,8 @@ class ToolExecutor:
             self.metrics.inc("approvals_requested")
             self.approvals_requested.append(appr.id)
         return ToolOutcome(True, json.dumps({
-            "approval_id": appr.id, "status": "pending_owner_approval",
+            "approval_id": appr.id, "status": "pending_owner_approval", "in_approval_list": True,
             "message": "No change has been made. An owner must approve this before the server applies it.",
+            "next_step": (f"Tell the person that approval {appr.id} is in the owner's approval list and that "
+                          "nothing is applied until the owner approves it. Do not say it is applied or live."),
         }))

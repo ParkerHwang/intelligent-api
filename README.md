@@ -61,9 +61,24 @@ args = ["mcp"]
 env = { IAPI_AGENT_KEY = "paste-the-codex-key" }
 ```
 
+If you run Codex without a prompt (`codex exec`), it cannot ask you to allow
+each tool call, and with Codex 0.180.0-alpha.5.1 it cancelled every call to
+this server. To let `codex exec` call these four tools, add this line under
+`[mcp_servers.intelligent-api]`, for this server only:
+
+```toml
+default_tools_approval_mode = "approve"
+```
+
+That lets Codex call the tools without asking you. It does not approve any
+change to your API: the tools can only propose a change and add it to the
+approval list, and only you apply it, in step 6.
+
 **4. Ask for an API.** In Codex: *"Use intelligent-api to make a notes API
-with a required title and a text body."* Codex calls `propose_change` and
-then `request_apply`. Nothing has changed yet.
+with a required title and a text body."* The agent should call
+`propose_change`, then `request_apply` with the proposal's id; the first
+only proposes, the second adds the proposal to your approval list on this
+computer. Nothing has changed yet.
 
 **5. Look at the change** (terminal 3). The approval shows the resource, the
 fields with their types and defaults, and whether it is new or an extension:
@@ -72,6 +87,10 @@ fields with their types and defaults, and whether it is new or an extension:
 KEY='paste-your-owner-key'
 curl -s 127.0.0.1:8790/agent/approvals -H "Authorization: Bearer $KEY"
 ```
+
+If the list is empty (`[]`), the agent stopped after `propose_change`, and
+nothing is waiting for you yet. Ask it to call `request_apply` for that
+proposal; the `next_step` in its `propose_change` result names the id.
 
 **6. Approve it, then use the new API.** In the list, find the approval with
 `"status":"pending"` whose `change.proposed` is the change you just read, and
