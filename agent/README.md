@@ -279,13 +279,21 @@ public key alone, over QUIC with TLS 1.3, encrypted end to end.
 |---|---|
 | What can a linked computer do? | Call the four tools, as an editor. Approving, reading rows and reaching any other program or port are not in the protocol, and a changed `share.json` cannot make it an owner |
 | What can a computer that is not linked do? | Finish a handshake, if it knows the public key, and try a code: five wrong tries end the code, and it is disconnected after 20 seconds |
-| Who sees what on the way? | When there is no direct path, a relay carries the encrypted traffic. It cannot read it. It sees both IP addresses, when they talk and how much. A code holds no IP address, unless no relay answered |
+| Who sees what on the way? | When there is no direct path, a relay carries the encrypted traffic. It cannot read it. It sees both IP addresses, when they talk and how much. A code holds no IP address |
 | Whose relay? | By default the public ones of the people who make iroh: free, no account, "development and hobby use only", rate limited, no promise that they are up. `IAPI_LINK_RELAY=https://...` on the server's computer uses only your own ([iroh-relay](https://crates.io/crates/iroh-relay)). iroh's public address lookup is not used, so neither computer publishes where it is |
 | If the answer is lost? | The same call is sent once more with the same id, and the server gives the answer it already has. If that fails too, the tool says that the call may have run. Nothing is applied either way |
 | Where are the keys? | `~/.intelligent-api/share.json` and `link.json` (0600). Whoever can read `link.json` can act as that computer: remove it with `unshare` |
 
 `error` values on top of the ones above: `other_computer_unreachable`,
 `not_linked`, `answer_lost`, `link_not_usable`.
+
+**What the network must allow:** outgoing connections to port 443 of the relays
+(`*.relay.n0.iroh.link`), as a WebSocket. UDP is not needed; with it, the two
+computers can often connect directly. If no relay answers, `share` says so and
+makes no code (`--same-network` makes one for a computer on the same network;
+that code does hold this computer's IP addresses). A computer that reaches the
+internet only through a proxy cannot `share` or `link` yet: iroh 2.0's Python
+package has no proxy setting and does not use `HTTPS_PROXY` for relays.
 
 **Not yet:** the APIs themselves. `/api/...` answers only on the computer with the
 server, so an app on this one cannot read or save rows through the link.

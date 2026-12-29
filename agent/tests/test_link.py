@@ -48,7 +48,7 @@ class There:
     async def __aenter__(self):
         link._save(link.share_file(), {"format": 1, "key": link._new_key(), "peers": [], "code": None})
         self.endpoint = await link._bind(json.loads(link.share_file().read_text())["key"], None)
-        self.address = await link._where(self.endpoint, None, self.said.append)
+        self.address = await link._where(self.endpoint, None)
         self.sharer = Sharer("linux-box", lambda u: self.answer(u), self.calls, self.said.append)
         self.task = asyncio.ensure_future(self.sharer.run(self.endpoint))
         return self
@@ -334,7 +334,7 @@ def test_the_server_is_found_at_another_relay_after_it_moved(monkeypatch):
 def test_share_prints_one_code_and_a_second_window_can_add_another():
     async def flow():
         said, more = [], []
-        first = asyncio.ensure_future(link.share({}, name="linux-box", minutes=0.05, say=said.append))
+        first = asyncio.ensure_future(link.share({}, name="linux-box", minutes=0.05, same_network=True, say=said.append))
         while not any("iapi1" in s for s in said):
             await asyncio.sleep(0.02)
         assert await link.share({}, want_code=True, say=more.append) == 0
@@ -344,6 +344,24 @@ def test_share_prints_one_code_and_a_second_window_can_add_another():
         assert await first == 0
         assert "kept" in said[-1]
     run(flow())
+
+
+def test_share_gives_no_code_when_no_relay_answers():
+    """A code would look fine and then fail on the other computer."""
+    said = []
+    assert run(link.share({}, say=said.append)) == 1
+    assert "no relay answered" in said[0] and "proxy" not in said[0] and not any("iapi1" in s for s in said)
+    assert json.loads(link.share_file().read_text())["code"] is None
+    said.clear()
+    assert run(link.share({"HTTPS_PROXY": "http://user:secret@127.0.0.1:1"}, say=said.append)) == 1
+    assert "HTTPS_PROXY" in said[0] and "secret" not in said[0]
+
+
+def test_share_with_linked_computers_keeps_trying_when_no_relay_answers():
+    link._save(link.share_file(), {"format": 1, "key": link._new_key(), "peers": [{"id": ID, "name": "mac-mini"}], "code": None})
+    said = []
+    assert run(link.share({}, minutes=0.01, say=said.append)) == 0
+    assert "keeps trying" in said[1] and not any("iapi1" in s for s in said)
 
 
 def test_the_link_commands_answer_plainly_when_there_is_nothing(capsys):

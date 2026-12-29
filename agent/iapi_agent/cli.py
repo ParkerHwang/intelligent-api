@@ -52,7 +52,8 @@ def _link_command(a: argparse.Namespace) -> int:
         if a.cmd == "unshare":
             return link.unshare(a.name)
         if a.cmd == "share":
-            return asyncio.run(link.share(env, name=a.name, want_code=a.new_code, minutes=a.minutes))
+            return asyncio.run(link.share(env, name=a.name, want_code=a.new_code, minutes=a.minutes,
+                                          same_network=a.same_network))
         if a.cmd == "unlink":
             return asyncio.run(link.unlink())
         return asyncio.run(link.link(a.code, env, name=a.name) if a.code else link.check())
@@ -83,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     sh = sub.add_parser("share", help="let another of your computers use this computer's server; leave it running")
     sh.add_argument("--new-code", action="store_true", help="also print a code for one more computer")
     sh.add_argument("--name", help="what the other computer calls this one (default: this computer's name)")
+    sh.add_argument("--same-network", action="store_true", help="also make a code when no relay answers")
     sh.add_argument("--minutes", type=float, help="stop by itself after this long")
     us = sub.add_parser("unshare", help="list the linked computers, or remove one")
     us.add_argument("name", nargs="?")

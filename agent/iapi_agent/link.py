@@ -468,7 +468,7 @@ def _print(text: str) -> None:
 
 
 async def share(env: dict[str, str], *, name: str | None = None, want_code: bool = False,
-                minutes: float | None = None, say: Say = _print) -> int:
+                minutes: float | None = None, same_network: bool = False, say: Say = _print) -> int:
     from .mcp_server import ToolCalls
 
     with _locked("share.running", wait=False) as mine:
@@ -478,7 +478,7 @@ async def share(env: dict[str, str], *, name: str | None = None, want_code: bool
                 return 0
             d = _load(share_file())
             if d is None or not d.get("address"):
-                say("the other window is still starting; try again in a moment")
+                say("the other window has not reached a relay yet, so a code would not work; look at what it says")
                 return 2
             _tell_code(new_code(Address.from_json(d["address"])), say)
             return 0
@@ -493,10 +493,19 @@ async def share(env: dict[str, str], *, name: str | None = None, want_code: bool
         for sig in (signal.SIGINT, signal.SIGTERM):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)
         try:
-            address = await _where(endpoint, relay, say)
-            with _locked("share.lock"):
-                d = _load(share_file()) or d
-                _save(share_file(), {**d, "address": address.to_json()})
+            linked = [p.name for p in peers(d)]
+            address = await _where(endpoint, relay)
+            if address.relay is None and not same_network:
+                say(_no_relay(env))
+                if want_code or not linked:
+                    say("No code was made: it would work only for a computer on the same network. If that is what you "
+                        "want, add --same-network.")
+                    return 1
+                say("This keeps trying. The linked computers can connect once a relay answers.")
+            else:
+                with _locked("share.lock"):
+                    d = _load(share_file()) or d
+                    _save(share_file(), {**d, "address": address.to_json()})
             settings = {**saved_env(), **env}
             server = LocalServer()
             log = settings.get("IAPI_AGENT_AUDIT_LOG")
@@ -504,10 +513,11 @@ async def share(env: dict[str, str], *, name: str | None = None, want_code: bool
             sharer = Sharer(d["name"], lambda u: server.backend(settings, u, "Fix the setting, then start `iapi-agent share` again."),
                             calls, say)
             run = asyncio.ensure_future(sharer.run(endpoint))
-            linked = [p.name for p in peers(d)]
             say(f"sharing this computer's intelligent-api as {d['name']}. Leave this running; Ctrl-C stops it.")
             say(f"linked computers: {', '.join(linked) if linked else 'none yet'}")
             if want_code or not linked:
+                if address.relay is None:
+                    say("This code works only on the same network, and only until this stops.")
                 _tell_code(new_code(address), say)
             waiting = asyncio.ensure_future(stop.wait())
             await asyncio.wait({run, waiting}, timeout=minutes * 60 if minutes else None,
@@ -524,11 +534,20 @@ async def share(env: dict[str, str], *, name: str | None = None, want_code: bool
                 await asyncio.wait_for(endpoint.close(), 5)
 
 
-async def _where(endpoint, relay: str | None, say: Say) -> Address:
-    try:
+def _no_relay(env: dict[str, str]) -> str:
+    """iroh does not tell why. The one cause that can be seen from here is a proxy: iroh 2.0's Python
+    package has no setting for one and does not use HTTPS_PROXY for relays."""
+    text = ("no relay answered, so computers on other networks cannot reach this one. A relay needs outgoing "
+            "connections to port 443, as a WebSocket.")
+    if any(env.get(k) for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")):
+        text += (" This computer is set up to use a proxy (HTTPS_PROXY), which the link cannot use yet. If the proxy "
+                 "is the only way out, share does not work here.")
+    return text
+
+
+async def _where(endpoint, relay: str | None) -> Address:
+    with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(endpoint.online(), RELAY_SECONDS)
-    except TimeoutError:
-        say("no relay answered. Without one, only computers on the same network can reach this one, until it restarts.")
     a = endpoint.addr()
     url = a.relay_url()
     # The code holds IP addresses only when it has to: people send codes through chats.
