@@ -4,7 +4,8 @@ permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-15
+    strategy: {fail-fast: false, matrix: {os: [macos-latest, macos-14, macos-15]}}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - name: Checkout (SHA-256 repo)
@@ -34,4 +35,4 @@ jobs:
         run: export IAPI_CODEX_BIN="$(command -v codex)"; v/bin/python -u agent/tests/codex_link_check.py 2>&1 | cut -c1-900
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: window, path: /tmp/window.png}
+        with: {name: "window-${{ matrix.os }}", path: /tmp/window.png}

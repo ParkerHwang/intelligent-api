@@ -81,8 +81,8 @@ class LinkTool:
             except LinkError as e:
                 step = {"bad_code": "Compare your copy with what the person pasted. If yours differs, call this once more "
                                     "with the exact code. If not, ask them to copy the whole line again.",
-                        "code_not_accepted": TELL_PERSON + "On the other computer, stop what is running in the window "
-                                             "with the code and start it again for a new code, then paste that here.",
+                        "code_not_accepted": TELL_PERSON + "On the other computer, open one more Terminal window and "
+                                             "run `iapi-agent share --new-code`. Then paste the line it prints here.",
                         }.get(e.kind, TELL_PERSON + "Fix that, then paste the code again.")
                 return _err(e.kind, str(e), next_step=step)
 
