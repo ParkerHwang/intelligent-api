@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/ParkerHwang/intelligent-api/internal/contract"
 	"github.com/ParkerHwang/intelligent-api/internal/engine"
 )
@@ -216,7 +218,20 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// dbUnreachable reports that PostgreSQL could not be connected to, or is shutting down or starting up.
+func dbUnreachable(err error) bool {
+	var ce *pgconn.ConnectError
+	var pe *pgconn.PgError
+	return errors.As(err, &ce) || errors.As(err, &pe) && (pe.Code == "57P01" || pe.Code == "57P02" || pe.Code == "57P03")
+}
+
 func writeErr(w http.ResponseWriter, err error) {
+	if dbUnreachable(err) {
+		// Fixed text: the driver's message names the database, its user and its address.
+		writeJSON(w, 503, map[string]string{"code": "database_unavailable",
+			"error": "the server cannot reach its PostgreSQL database"})
+		return
+	}
 	code := 500
 	switch {
 	case errors.Is(err, engine.ErrNotFound):

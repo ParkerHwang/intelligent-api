@@ -1,13 +1,18 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ParkerHwang/intelligent-api/internal/engine"
 	"github.com/ParkerHwang/intelligent-api/internal/fakeappserver"
@@ -113,6 +118,36 @@ func TestApplyBodyIsStrict(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: got %d", body, rec.Code)
+		}
+	}
+}
+
+// A stopped PostgreSQL gives a fixed 503 with a code, never the driver's text
+// (which names the database, its user and its address).
+func TestDatabaseUnreachableIsFixed503(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://secret_role@127.0.0.1:1/secret_db?connect_timeout=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	h := (&Server{Engine: engine.New(pool, planner.MockPlanner{}), AdminToken: "secret"}).Handler()
+	for _, c := range [][3]string{
+		{"GET", "/v1/contracts", ""},
+		{"POST", "/v1/proposals", `{"resource":"notes","fields":[{"name":"title","type":"string"}]}`},
+		{"GET", "/api/notes", ""},
+	} {
+		req := httptest.NewRequest(c[0], c[1], strings.NewReader(c[2]))
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		if rec.Code != 503 || !strings.Contains(body, `"code": "database_unavailable"`) || strings.Contains(body, "secret_") {
+			t.Errorf("%s %s: got %d %s", c[0], c[1], rec.Code, body)
+		}
+	}
+	for code, want := range map[string]bool{"57P01": true, "57P03": true, "23505": false} {
+		if got := dbUnreachable(fmt.Errorf("query: %w", &pgconn.PgError{Code: code})); got != want {
+			t.Errorf("SQLSTATE %s: unreachable=%v, want %v", code, got, want)
 		}
 	}
 }
