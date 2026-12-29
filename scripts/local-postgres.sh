@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start a throwaway PostgreSQL for the demo. SYNTHETIC DATA ONLY.
 #
-# - Listens on 127.0.0.1 only, password (scram-sha-256) auth, no trust.
+# - Listens on 127.0.0.1 only, password (scram-sha-256) auth, no trust. No Unix
+#   socket: nothing here uses one, and some containers do not allow them.
 # - Two roles: iapi_admin (superuser, used only by this script) and
 #   iapi_app (no superuser/createdb/createrole; owns iapi_demo and iapi_test
 #   and nothing else). The server refuses to run as anything stronger.
@@ -34,7 +35,7 @@ fi
 # Already running (for example only the Go server was stopped): just print the settings again.
 if ! "$BIN/pg_ctl" -D "$IAPI_PG_DIR/data" status >/dev/null 2>&1; then
   "$BIN/pg_ctl" -D "$IAPI_PG_DIR/data" -l "$IAPI_PG_DIR/log" \
-    -o "-p $PORT -k $IAPI_PG_DIR -c listen_addresses=127.0.0.1" start
+    -o "-p $PORT -c unix_socket_directories='' -c listen_addresses=127.0.0.1" start
   sleep 1
 fi
 export PGPASSFILE="$PASSFILE"
