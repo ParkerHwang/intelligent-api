@@ -117,6 +117,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in [
              Hints("Add to the approval list", read_only=False, destructive=False, idempotent=True)),
 ]}
 
+# Setup problems are the person's to fix: an agent that tries to start a database itself, often
+# inside a sandbox, only adds a second problem.
+TELL_PERSON = "Do not start or repair anything yourself. Tell the person: "
+
+
 def next_step_after_propose(p: dict) -> str:
     """Plain next step for the agent, so it neither stops early nor reports a wait that does not exist."""
     if p.get("status") == "needs_confirmation":
@@ -205,10 +210,22 @@ class ToolExecutor:
         try:
             return getattr(self, "_" + name)(args)
         except GoUnavailable as e:
-            return _err(f"server_{e.kind}", "the intelligent-api server did not answer; nothing was applied")
+            return _err(f"server_{e.kind}", "the intelligent-api server did not answer; nothing was applied",
+                        next_step=TELL_PERSON + ("The server is not running. In Terminal, start PostgreSQL if it is "
+                                                 "stopped, then the Go server; then ask again."
+                                                 if e.kind == "connection" else
+                                                 "The server is slow or stuck. Look at the terminal it runs in, then ask again."))
         except GoBadResponse:
             return _err("server_bad_response", "the intelligent-api server gave an unexpected answer; nothing was applied")
         except GoError as e:
+            if e.code == "database_unavailable":
+                return _err(e.code, "the server runs, but its PostgreSQL database does not answer; nothing was applied",
+                            next_step=TELL_PERSON + "PostgreSQL is stopped. Start it in Terminal, then ask again; the "
+                                                    "Go server reconnects by itself.")
+            if e.status == 401:
+                return _err("server_refused_token", "the server refused this agent layer's admin token; nothing was done",
+                            next_step=TELL_PERSON + "The running server uses another admin token than the token file. "
+                                                    "Restart it without IAPI_ADMIN_TOKEN, then ask again.")
             return _err("server_rejected", e.message, http_status=e.status)
 
     def _list_contracts(self, _: NoArgs) -> ToolOutcome:

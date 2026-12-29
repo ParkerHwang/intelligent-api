@@ -1,0 +1,29 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "intelligent-api",
+  "version": "0.1.0",
+  "description": "Ask in chat for a backend API on your own computer. The plugin proposes the change; you approve it in Terminal.",
+  "homepage": "https://github.com/ParkerHwang/intelligent-api",
+  "repository": "https://github.com/ParkerHwang/intelligent-api",
+  "license": "MIT",
+  "keywords": ["backend", "api", "postgresql", "mcp", "local"],
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/setup/SKILL.md",
+      "interface": {
+        "displayName": "intelligent-api",
+        "shortDescription": "Ask for a backend API on your own computer, in Codex mode",
+        "longDescription": "For Codex mode of the desktop app; in ChatGPT mode it was not used when tested. Connects this app to the intelligent-api server you run on the same computer. Ask for an API in plain words; the plugin proposes it and puts it in your approval list. Nothing changes until you approve it in Terminal. Local only: the server, the database and the app are on one computer.",
+        "developerName": "intelligent-api",
+        "category": "Developer Tools",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://github.com/ParkerHwang/intelligent-api",
+        "defaultPrompt": [
+          "Make a notes API with a required title and a text body",
+          "메모 API 만들어줘",
+          "Which APIs do I have on intelligent-api?"
+        ]
+      }
+    }
+  }
+}

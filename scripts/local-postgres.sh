@@ -31,9 +31,12 @@ if [ ! -d "$IAPI_PG_DIR/data" ]; then
   chmod 600 "$PASSFILE"
   FRESH=1
 fi
-"$BIN/pg_ctl" -D "$IAPI_PG_DIR/data" -l "$IAPI_PG_DIR/log" \
-  -o "-p $PORT -k $IAPI_PG_DIR -c listen_addresses=127.0.0.1" start
-sleep 1
+# Already running (for example only the Go server was stopped): just print the settings again.
+if ! "$BIN/pg_ctl" -D "$IAPI_PG_DIR/data" status >/dev/null 2>&1; then
+  "$BIN/pg_ctl" -D "$IAPI_PG_DIR/data" -l "$IAPI_PG_DIR/log" \
+    -o "-p $PORT -k $IAPI_PG_DIR -c listen_addresses=127.0.0.1" start
+  sleep 1
+fi
 export PGPASSFILE="$PASSFILE"
 ADMIN="postgres://iapi_admin@127.0.0.1:$PORT/postgres"
 if [ "${FRESH:-0}" = 1 ]; then

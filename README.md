@@ -39,12 +39,21 @@ go run ./cmd/intelligent-api    # 127.0.0.1:8787; writes ~/.intelligent-api/admi
 Wait until it prints `listening on http://127.0.0.1:8787`: step 2 reads the
 admin token that the server writes when it starts.
 
-**2. Install the agent layer and make two keys** (terminal 2, in the same
+**2. Install the agent layer and make your owner key** (terminal 2, in the same
 `intelligent-api` folder). No model SDK and no model key are needed.
 
 ```sh
 cd agent && python3 -m venv .venv && . .venv/bin/activate && pip install -e .
-iapi-agent add-user me owner       # prints your key once; only its hash is stored
+iapi-agent add-user me owner
+```
+
+**Save the key it prints now**, for example in your password manager. It
+starts with `iak_`, it is shown once, and you need it each time you approve a
+change. If you lose it, `iapi-agent new-key me` replaces it.
+
+Then make a key for your agent and start the approval server:
+
+```sh
 iapi-agent add-user codex editor   # prints the key for your agent
 command -v iapi-agent              # the full path, for step 3
 iapi-agent serve                   # the approval server on 127.0.0.1:8790; leave it running
@@ -103,10 +112,105 @@ curl -s -X POST 127.0.0.1:8787/api/notes -H 'Content-Type: application/json' -d 
 curl -s 127.0.0.1:8787/api/notes
 ```
 
+Or let one command do steps 5 and 6: `iapi-agent approve` asks for your owner
+key (the `iak_...` key from step 2, not a password), shows each waiting change, and applies one only when you type `yes`.
+
 Ask Codex again later, for example *"add a done flag to notes"*, and the
 proposal is an extension of `notes` (v2), with its own approval id, for you
 to look at and approve the same way. More on the agent layer, its roles and endpoints:
 [agent/README.md](agent/README.md). How it is tested: [docs/testing.md](docs/testing.md).
+
+### Use it in the ChatGPT desktop app, in Codex mode (plugin)
+
+The plugin in `plugins/intelligent-api` replaces step 3: no config file to
+edit and no key to paste. The app, the server and the database are on **one
+computer**.
+
+1. Do step 1 above, then in terminal 2:
+
+   ```sh
+   cd agent && python3 -m venv .venv && . .venv/bin/activate && pip install -e .
+   iapi-agent add-user me owner
+   ```
+
+   **Save the key it prints before you go on**, for example in your password
+   manager. This is your owner key: it starts with `iak_`, it is shown once, and
+   point 4 asks for it.
+
+   ```sh
+   iapi-agent connect-plugin          # makes the plugin its own key, which cannot approve
+   iapi-agent serve                   # leave it running
+   ```
+
+2. Install the plugin, in the `intelligent-api` folder:
+
+   ```sh
+   codex plugin marketplace add "$PWD"
+   codex plugin add intelligent-api@intelligent-api
+   ```
+
+   The desktop app and the Codex CLI share this setup; restart the app
+   afterwards. Without the `codex` command, open the `intelligent-api` folder
+   as a project in the app, restart it, and install **intelligent-api** from
+   its plugin list.
+3. **Switch the app to Codex mode**, start a new chat and ask: *"Make a notes
+   API"* or *"메모 API 만들어줘"*. Do not ask in ChatGPT mode: there the model
+   built its own server instead (see "Where it works" below). If a chat in Codex
+   mode does not use the plugin, start one from the plugin's page in the app,
+   which picks it for you. The app may ask you to allow a tool call: that lets it
+   propose a change, not apply it.
+4. Look at the change and approve it, in Terminal:
+
+   ```sh
+   ~/.intelligent-api/bin/iapi-agent approve
+   ```
+
+   It asks for the owner key you saved in point 1. That is not your
+   computer's password or your ChatGPT password. Approving is never done in the
+   chat, and your owner key does not belong there. Lost it? This makes a new
+   one, and the old one stops working at once:
+
+   ```sh
+   ~/.intelligent-api/bin/iapi-agent new-key me
+   ```
+
+If something is not running, the plugin's answer names it (the database, the
+server, the approval server, or a missing connection) and what to do next.
+
+**Start it again after a restart.** Terminal 1, in the `intelligent-api`
+folder; then terminal 2, anywhere:
+
+```sh
+eval "$(./scripts/local-postgres.sh | grep ^export)" && go run ./cmd/intelligent-api
+~/.intelligent-api/bin/iapi-agent serve
+```
+
+After `git pull`, run `codex plugin add intelligent-api@intelligent-api`
+again: the app uses its own copy of the plugin. To take it out:
+`iapi-agent disconnect-plugin` (its key stops working at once; your APIs and
+data stay), then `codex plugin remove intelligent-api@intelligent-api`.
+
+**Where it works.** This first version is for **Codex mode** of the ChatGPT
+desktop app. Checked on a Mac mini (GPT-6.3 Astra High, full access on, one run
+each): with the plugin picked, it made a notes API, extended it with a due
+date, saved and read notes through the local API, said so when the server was
+off, and refused to approve a change itself; the owner approved both changes in
+Terminal. Without picking the plugin, it listed the APIs, and a second request
+for a notes API reused the existing one.
+
+**In ChatGPT mode it did not work.** The same request in three chats, plugin not
+picked, never used the plugin: the model started to build a separate server
+instead. The model there said it saw neither the plugin's skills nor its tools.
+OpenAI's docs name the Codex CLI and Codex in the desktop app as clients for
+plugins from a repository like this one, and do not say whether ChatGPT mode
+loads them. ChatGPT on the web or a phone cannot reach a program on your
+computer at all.
+
+In CI, the official Codex CLI, signed out, installs the plugin and lists its
+four tools. How it finds the program and the key:
+[agent/README.md](agent/README.md#the-chatgpt-and-codex-plugin).
+
+### Without an agent
 
 To try the whole server path with no agent and no account:
 
@@ -260,4 +364,5 @@ IAPI_REQUIRE_DB=1 go test -count=1 -v ./...   # IAPI_REQUIRE_DB=1: DB tests fail
 - `cmd/intelligent-api` — server binary (loopback listen only; refuses a superuser/createdb/createrole/bypassrls DB role)
 - `docs/first-demo.md` — evidence from the first demo run
 - `docs/testing.md` — how each part is tested, and the current counts
+- `plugins/intelligent-api` — the ChatGPT and Codex plugin (listed in `.agents/plugins/marketplace.json`)
 - `agent/` — agent layer: MCP tools, roles, approvals, optional model loop; `docs/agent-layer.md` — its design and bench results

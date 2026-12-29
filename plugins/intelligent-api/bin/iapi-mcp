@@ -1,0 +1,14 @@
+#!/bin/sh
+# Starts the intelligent-api tools for the app that loaded this plugin.
+#
+# The app runs a copy of this plugin, without your shell's PATH, so the
+# program is found through the link that `iapi-agent connect-plugin` makes at
+# a fixed place in your home folder. No key is in this plugin: the program
+# reads the one that connect-plugin saved on this computer.
+program="${HOME:?HOME is not set}/.intelligent-api/bin/iapi-agent"
+if [ ! -x "$program" ]; then
+  echo "intelligent-api is not connected on this computer ($program is missing)." >&2
+  echo "Install it (see the plugin's setup skill), then run once: iapi-agent connect-plugin" >&2
+  exit 1
+fi
+exec "$program" mcp --plugin

@@ -45,7 +45,7 @@ README); the agent reads the same admin token (`IAPI_ADMIN_TOKEN` or
 
 ```sh
 cd agent && python -m pip install -e .
-iapi-agent add-user me owner         # prints a key once; stores only its hash: copy it
+iapi-agent add-user me owner         # prints your owner key once: save it now, `approve` asks for it
 iapi-agent add-user codex editor     # a key for your agent
 iapi-agent serve                     # the approval server on 127.0.0.1:8790
 ```
@@ -192,6 +192,56 @@ If `GET /agent/approvals` is empty after an agent says a change is waiting,
 it stopped after `propose_change`; ask it to call `request_apply` with the
 id from that result.
 
+## The ChatGPT and Codex plugin
+
+`plugins/intelligent-api` bundles `iapi-agent mcp` with two skills (how to
+ask for an API, and setup). Codex 0.176 and later first shows a model only a
+skill's **name**, not its description, so the names say what the skills do. It follows the
+[Agent Plugins](https://agent-plugins.org) format: `plugin.json`, `mcp.json`,
+`skills/`. Install steps are in the
+[top-level README](../README.md#use-it-in-the-chatgpt-desktop-app-in-codex-mode-plugin).
+
+An app starts a plugin's tools from its own copy of the plugin, without your
+shell's `PATH` or variables, so `iapi-agent connect-plugin` puts what it
+needs at one fixed place in your home folder:
+
+| What | Where | Why |
+|---|---|---|
+| The program | `~/.intelligent-api/bin/iapi-agent`, a link to the installed one | The plugin's `bin/iapi-mcp` starts this link, so nobody edits a path. Run `connect-plugin` again if you move the folder or make a new venv |
+| The agent key | `~/.intelligent-api/plugin-connection.json` (0600) | Made on this computer for the user `chatgpt-plugin`, role editor. It is never printed and never in the plugin or the repo. An owner's key there is refused |
+| Settings | the same file | `IAPI_URL`, `IAPI_TOKEN_FILE`, `IAPI_AGENT_USERS_FILE`, `IAPI_AGENT_DB`, `IAPI_AGENT_AUDIT_LOG` and `IAPI_AGENT_APPROVAL_URL`, if they were set when you ran it. `IAPI_ADMIN_TOKEN` is not saved: the plugin reads the token file |
+
+Running it again keeps a working key and replaces a lost or revoked one.
+`disconnect-plugin` revokes the key and removes the file and the link.
+
+The connection is read on every call, so a fix counts from the next call. What
+the tools answer, each with a `next_step` for the person:
+
+| `error` | Meaning |
+|---|---|
+| `not_connected`, `key_not_valid` | run `connect-plugin` |
+| `server_never_started` | there is no admin token file yet |
+| `server_connection` | the Go server is not running (it also does not start without PostgreSQL) |
+| `database_unavailable` | the Go server runs, PostgreSQL does not |
+| `server_refused_token` | the running server uses another admin token than the token file |
+
+`request_apply` also says whether the approval server is running and how the
+person approves. Before `connect-plugin` has run once there is no program to
+start, so the app shows the plugin's tools as failed and only the `setup`
+skill can explain it.
+
+`iapi-agent approve [ID]` is the person's side: it asks for the owner key (not
+shown, not stored), lists what is waiting, and applies only after the word
+`yes`, through the same HTTP calls as above. It refuses to run without a
+terminal. Something typed there that is not an `iak_...` key, such as a password
+entered by mistake, is not sent anywhere. Set `IAPI_AGENT_APPROVAL_URL` if you
+`serve` on another port.
+
+**A lost key**: `iapi-agent new-key NAME` gives the same user a new key and the
+old one stops working. The approval server and the tools read the users file on
+every request, so nothing needs a restart. It asks for a `yes` at a terminal. A
+key cannot be shown again, because only its hash is stored.
+
 ## Endpoints
 
 | Method and path | Who | What |
@@ -224,6 +274,11 @@ the concurrent-approval search and the model eval (a developer tool) are in
 
 ## Limits (honest list)
 
+- Keys and roles separate what the *tools* can do. They do not protect against
+  a program that runs as you with full access to your files: it could read
+  the admin token in `~/.intelligent-api`, or make itself an owner key. Keep your agent's own sandbox on. The plugin's
+  skills tell the agent to stay out of that folder, which is an instruction,
+  not a lock.
 - Approvals and the agent's proposal record are in SQLite
   (`IAPI_AGENT_DB`, default `~/.intelligent-api/agent.db`, mode 0600), so a
   restart keeps them. If the process dies between "applying" and the Go
