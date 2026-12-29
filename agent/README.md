@@ -294,8 +294,9 @@ public key alone, over QUIC with TLS 1.3, encrypted end to end.
 
 **Who is asked, and where** (`asking.py`). On a Mac, the tool opens a window of
 the system's own. Elsewhere, or if the window cannot open, it asks through the
-app (an MCP form). What Codex 0.177.4 does with that form was checked with the
-real program on Linux and a scripted model:
+app (an MCP form). Checked with the real Codex 0.177.4 and a scripted model: on
+macOS 15 the window came up with "ask for approval" and with full access, and
+linked only after Link was pressed. On Linux, this is what Codex did with the form:
 
 | Codex's permission | What the person sees | Without their yes |
 |---|---|---|

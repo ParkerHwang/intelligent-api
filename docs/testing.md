@@ -47,7 +47,11 @@ without a new code.
 with a scripted model in place of a real one, once for each permission: ask for
 approval, approve for me, full access, and full access in an app that says it can
 show forms. The table in [agent/README.md](../agent/README.md#two-computers) is
-what happened. No real model has copied a code yet.
+what happened. The same check ran once on a GitHub macOS 15 runner (Apple
+silicon), where the window opened and its buttons were pressed by a script, over
+iroh's public relays: Link linked, Cancel did not, and a window nobody answered
+closed after two minutes without a link. No real model has copied a code yet, and
+the ChatGPT Mac app itself has not been tried with this.
 
 Bench results and the agent layer's design: [agent-layer.md](agent-layer.md).
 Signed-in runs of the server-side Codex planner: [app-server-planner.md](app-server-planner.md)
