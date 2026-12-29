@@ -12,6 +12,7 @@ import asyncio
 import json
 import secrets
 import time
+from dataclasses import replace
 from typing import Annotated, Awaitable, Callable
 
 import mcp_types as types
@@ -41,6 +42,18 @@ SPEC = types.Tool(
                   "required": ["code"], "additionalProperties": False},
     annotations=types.ToolAnnotations(title="Link another computer", read_only_hint=False, destructive_hint=False,
                                       idempotent_hint=False, open_world_hint=True))
+
+
+# The pasted line was written by a program on the other computer, in that computer's language. In a new
+# chat it is all the model has to go by, so say which language this computer is set to.
+IN_KOREAN = ("This computer is set to Korean: speak Korean with the person, unless they wrote in another language "
+             "themselves. The line with the code does not count, a program wrote it.")
+
+
+async def spec() -> types.Tool:
+    if not await korean():
+        return SPEC
+    return SPEC.model_copy(update={"description": f"{SPEC.description} {IN_KOREAN}"})
 
 
 def question(code: Code, instead_of: str | None, ko: bool) -> Question:
@@ -77,14 +90,17 @@ class LinkTool:
             return _err("already_asking", "the person is being asked about a code right now; nothing was done")
         async with self._one:
             try:
-                return await self._link(ctx, params)
+                out = await self._link(ctx, params)
             except LinkError as e:
                 step = {"bad_code": "Compare your copy with what the person pasted. If yours differs, call this once more "
                                     "with the exact code. If not, ask them to copy the whole line again.",
                         "code_not_accepted": TELL_PERSON + "On the other computer, open one more Terminal window and "
                                              "run `iapi-agent share --new-code`. Then paste the line it prints here.",
                         }.get(e.kind, TELL_PERSON + "Fix that, then paste the code again.")
-                return _err(e.kind, str(e), next_step=step)
+                out = _err(e.kind, str(e), next_step=step)
+            if isinstance(out, ToolOutcome) and await korean():
+                out = replace(out, content=json.dumps({**json.loads(out.content), "language": IN_KOREAN}, ensure_ascii=False))
+            return out
 
     async def _link(self, ctx, params: types.CallToolRequestParams) -> ToolOutcome | types.InputRequiredResult:
         try:

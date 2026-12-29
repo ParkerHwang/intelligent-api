@@ -85,6 +85,20 @@ def test_paste_the_code_say_yes_and_the_same_chat_uses_the_other_computer(there,
     run(flow())
 
 
+@pytest.mark.parametrize("lang, korean", [("ko_KR.UTF-8", True), ("en_US.UTF-8", False)])
+def test_the_chat_is_told_the_language_of_this_computer(there, monkeypatch, lang, korean):  # noqa: F811
+    """The pasted line comes from the other computer, in its language, and may be all the person sent."""
+    async def flow():
+        async with there, Chat(YES) as chat:
+            monkeypatch.setenv("LANG", lang)
+            [t] = [t for t in (await chat.client.list_tools()).tools if t.name == "link_computer"]
+            assert ("speak Korean" in t.description) == korean
+            _, wrong = await chat.paste("iapi1not-a-code")
+            _, done = await chat.paste(there.code())
+            assert done["linked"] and ("language" in done) == ("language" in wrong) == korean
+    run(flow())
+
+
 @pytest.mark.parametrize("answer, error", [
     (says("accept", confirmed=False), "person_said_no"),
     (says("accept"), "person_said_no"),   # Codex with full access: an empty yes that nobody gave

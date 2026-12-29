@@ -150,7 +150,15 @@ computer**.
    ```
 
    The desktop app and the Codex CLI share this setup; restart the app
-   afterwards. Without the `codex` command, open the `intelligent-api` folder
+   afterwards. If Terminal says `command not found: codex`, the ChatGPT app for
+   Mac brings its own copy. Run this once in the same window, then the two
+   lines again:
+
+   ```sh
+   alias codex=/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+   ```
+
+   If that file is not there either, open the `intelligent-api` folder
    as a project in the app, restart it, and install **intelligent-api** from
    its plugin list.
 3. **Switch the app to Codex mode**, start a new chat and ask: *"Make a notes
@@ -186,7 +194,8 @@ eval "$(./scripts/local-postgres.sh | grep ^export)" && go run ./cmd/intelligent
 ```
 
 After `git pull`, run `codex plugin add intelligent-api@intelligent-api`
-again: the app uses its own copy of the plugin. To take it out:
+again and restart the app: it uses its own copy of the plugin, so without this
+line it keeps the old one (`command not found: codex`? See point 2). To take it out:
 `iapi-agent disconnect-plugin` (its key stops working at once; your APIs and
 data stay), then `codex plugin remove intelligent-api@intelligent-api`.
 

@@ -32,7 +32,8 @@ from .auth import Role, User, UserStore
 from .config import approval_url
 from .connection import Backend, SavedBackend, SetupProblem, program_link
 from .goclient import GoClient
-from .link_tool import SPEC as LINK_TOOL
+from .link_tool import NAME as LINK_TOOL
+from .link_tool import spec as link_tool
 from .metrics import Metrics
 from .ratelimit import RateLimiter
 from .tools import TELL_PERSON, ToolExecutor, ToolOutcome, _err, tools_for
@@ -157,11 +158,11 @@ def build(resolve: Callable[[], Backend | SetupProblem | None], metrics: Metrics
                            title=t.hints.title, read_only_hint=t.hints.read_only,
                            destructive_hint=t.hints.destructive, idempotent_hint=t.hints.idempotent,
                            open_world_hint=t.hints.open_world))
-            for t in specs] + ([LINK_TOOL] if linker else []))
+            for t in specs] + ([await link_tool()] if linker else []))
 
     async def call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult | types.InputRequiredResult:
         args = params.arguments or {}
-        if linker and params.name == LINK_TOOL.name:
+        if linker and params.name == LINK_TOOL:
             out = await linker(ctx, params)
             if isinstance(out, types.InputRequiredResult):
                 return out
