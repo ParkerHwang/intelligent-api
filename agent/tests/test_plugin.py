@@ -77,8 +77,16 @@ def test_the_package_points_only_at_files_inside_itself():
     for skill in (PLUGIN / "skills").iterdir():
         head = (skill / "SKILL.md").read_text().split("---")[1]
         assert f"name: {skill.name}\n" in head and "description: " in head
+    # Codex 0.176+ offers a skill by name alone, so the name has to say what it is for.
+    assert {s.name for s in (PLUGIN / "skills").iterdir()} == {"make-or-extend-backend-api", "setup"}
     for f in PLUGIN.rglob("*"):
         assert not f.is_symlink() and (f.is_dir() or "iak_" not in f.read_text())
+
+
+def test_the_first_lines_of_the_server_instructions_say_what_the_tools_are_for():
+    """Codex shows a model only about the first 240 characters before it opens a tool."""
+    from iapi_agent.mcp_server import INSTRUCTIONS
+    assert "asks for a backend API" in INSTRUCTIONS[:120] and "propose_change" in INSTRUCTIONS[:240]
 
 
 def test_the_setup_skill_and_the_readme_give_the_same_commands():

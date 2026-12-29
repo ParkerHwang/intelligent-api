@@ -1,5 +1,5 @@
 ---
-name: intelligent-api
+name: make-or-extend-backend-api
 description: Make, extend or look up backend APIs on the person's own intelligent-api server on this computer. Use it when they ask for a backend API, an endpoint or a place to store data for their app (for example "make a notes API", "메모 API 만들어줘", "add a due date to notes"), or ask which APIs they have.
 ---
 

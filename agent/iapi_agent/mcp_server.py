@@ -37,7 +37,10 @@ from .ratelimit import RateLimiter
 from .tools import TELL_PERSON, ToolExecutor, ToolOutcome, _err, tools_for
 
 INSTRUCTIONS = (
-    "Tools for one person's intelligent-api server on this computer. To change an API: (1) propose_change, "
+    # Codex shows a model only about the first 240 characters of this until it opens a tool, so
+    # what the tools are for comes first.
+    "Use when the person asks for a backend API or a place to store their app's data: make, extend or list "
+    "APIs on their own intelligent-api server on this computer. To change an API: (1) propose_change, "
     "then (2) if its status is needs_confirmation and the person asked for the change, request_apply with the "
     "returned id. request_apply only adds the proposal to the owner's approval list on this computer; it "
     "contacts nobody and changes no data. Nothing is applied until the owner approves it outside MCP, so never "

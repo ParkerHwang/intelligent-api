@@ -137,7 +137,10 @@ computer**.
    afterwards. Without the `codex` command, open the `intelligent-api` folder
    as a project in the app, restart it, and install **intelligent-api** from
    its plugin list.
-3. In a new chat: *"Make a notes API"* or *"메모 API 만들어줘"*. The app may
+3. In a new chat, type `@` and pick **intelligent-api**, then *"Make a notes
+   API"* or *"메모 API 만들어줘"*. Picking it is the sure way: without it, the
+   model decides by itself whether to use the plugin, and may write its own
+   server instead. The app may
    ask you to allow a tool call: that lets it propose a change, not apply it.
 4. Look at the change and approve it, in Terminal:
 

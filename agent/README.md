@@ -195,7 +195,8 @@ id from that result.
 ## The ChatGPT and Codex plugin
 
 `plugins/intelligent-api` bundles `iapi-agent mcp` with two skills (how to
-ask for an API, and setup). It follows the
+ask for an API, and setup). Codex 0.176 and later first shows a model only a
+skill's **name**, not its description, so the names say what the skills do. It follows the
 [Agent Plugins](https://agent-plugins.org) format: `plugin.json`, `mcp.json`,
 `skills/`. Install steps are in the
 [top-level README](../README.md#use-it-from-the-chatgpt-desktop-app-plugin).
