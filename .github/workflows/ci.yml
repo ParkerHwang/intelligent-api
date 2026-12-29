@@ -88,7 +88,8 @@ jobs:
             if /tmp/base-venv/bin/python -c "import $m" 2>/dev/null; then echo "$m must not be in the default install"; exit 1; fi
           done
           cd agent
-          /tmp/base-venv/bin/python -m pytest -v -rs tests/test_without_models.py tests/test_mcp.py tests/test_ledger.py \
+          export IAPI_CODEX_BIN="$(command -v codex)"  # signed out: installs the plugin and lists its tools
+          /tmp/base-venv/bin/python -m pytest -v -rs tests/test_without_models.py tests/test_plugin.py tests/test_mcp.py tests/test_ledger.py \
             tests/test_tools.py tests/test_config_cli.py tests/test_interleavings.py 2>&1 | tee pytest-base.log
           if grep -E ' SKIPPED|^SKIPPED' pytest-base.log; then echo 'no agent test may skip in CI'; exit 1; fi
       - name: Agent layer install with the model extras (Python)
@@ -100,6 +101,7 @@ jobs:
           IAPI_AGENT_IT_DATABASE_URL: postgres://iapi_app:ci_app_pw@127.0.0.1:5432/iapi_agent_test
         run: |
           cd agent
+          export IAPI_CODEX_BIN="$(command -v codex)"
           python -m pytest -v -rs 2>&1 | tee pytest.log
           if grep -E ' SKIPPED|^SKIPPED' pytest.log; then echo 'no agent test may skip in CI'; exit 1; fi
       - name: Agent layer bench (scripted model, real Go server + PostgreSQL)
